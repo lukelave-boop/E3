@@ -3201,7 +3201,7 @@ def test_jog_can_move_beyond_configured_work_area_for_limit_measurement() -> Non
     try:
         machine.prepare_photo_position()
 
-        result = machine.jog(10.0, 0.0, 500.0)
+        result = machine.jog(10.0, 0.0, 500.0, full_control=True)
 
         assert result["position"] == {"x": 220.0, "y": 105.0}
         assert machine._transport is not None

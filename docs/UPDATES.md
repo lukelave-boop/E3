@@ -1,5 +1,9 @@
 # Desktop packaging and automatic updates
 
+## Updating a configured Home PC
+
+Use **Help > Check for Updates** in E3 Positioning System. The regular Windows installer upgrades the existing application and the new build carries forward its saved machine state. A PC already configured for a Home Pi continues to use its saved controller and camera endpoints. Guarded jogging and lift-first Home require a Pi advertising `pi-guarded-jog-home-v1`.
+
 E3 separates replaceable application files from persistent machine/user state.
 
 Release checks require the Windows installer product version, Windows and Linux

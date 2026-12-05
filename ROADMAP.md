@@ -1,5 +1,9 @@
 # Roadmap
 
+## Guarded Home controls on the desktop update channel
+
+Verify a second-PC upgrade from the original configured installer, including its existing shortcut, settings, controller and camera.
+
 ## Camera Trace detection area (2026-11-14)
 
 Implemented in source: session-only **Select detection area** / **Clear area**

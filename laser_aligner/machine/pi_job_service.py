@@ -1620,11 +1620,12 @@ class PiJobService:
         dy_mm: float,
         feed_mm_min: float,
         *,
+        full_control: bool = False,
         expected_session_generation: int | None = None,
     ) -> dict[str, Any]:
         return self._run_idle_machine_operation(
             "jog the controller",
-            lambda: self.machine.jog(dx_mm, dy_mm, feed_mm_min),
+            lambda: self.machine.jog(dx_mm, dy_mm, feed_mm_min, full_control=full_control),
             expected_session_generation=expected_session_generation,
         )
 

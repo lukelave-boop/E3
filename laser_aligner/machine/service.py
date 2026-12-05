@@ -4240,12 +4240,13 @@ class MachineService:
         allow_rehome: bool = False,
         focus_recovery_guard=None,
         focus_park_guard=None,
+        raised_reference_guard=None,
     ) -> dict[str, Any]:
         with self._stop_epoch_lock:
             if self._stop_epoch != operation_stop_epoch:
                 raise MachineError("Home / park was cancelled by software STOP")
         self._require_safety_configuration()
-        if self._laser_focus.requires_clearance and focus_recovery_guard is None:
+        if self._laser_focus.requires_clearance and focus_recovery_guard is None and raised_reference_guard is None:
             try:
                 self.focus_control("clearance", confirmed=True,
                                    clearance_z_mm=self._laser_focus.selected_clearance)
@@ -4324,7 +4325,7 @@ class MachineService:
             modal, offsets = GRBL_DIALECT.coordinate_state_query_commands
             return self._parse_grbl_coordinate_state(execute(modal), execute(offsets))
 
-        write_guard = focus_recovery_guard or focus_park_guard
+        write_guard = raised_reference_guard or focus_recovery_guard or focus_park_guard
         with self._lock:
             self._invalidate_coordinate_reference()
             if self._controller_state is ControllerState.READY_MOTION:
@@ -4429,7 +4430,7 @@ class MachineService:
             raise
         with self._stop_epoch_lock:
             stopped = self._stop_epoch != operation_stop_epoch
-        with focus_recovery_guard() if focus_recovery_guard is not None else nullcontext(), self._lock:
+        with (raised_reference_guard or focus_recovery_guard or nullcontext)(), self._lock:
             if (
                 stopped
                 or not self._same_controller_session(
@@ -4527,7 +4528,8 @@ class MachineService:
         """Explicit gauge teaching and positioning, never job or laser authority."""
         validate_focus_request(action, confirmed, value, clearance_z_mm, gap_mm, measurement_id, preview_id)
         deadline = time.monotonic() + (
-            _FOCUS_XY_RECOVERY_TIMEOUT_SECONDS if action == "recover_xy"
+            _FOCUS_XY_RECOVERY_TIMEOUT_SECONDS + _FOCUS_OPERATION_TIMEOUT_SECONDS if action in {"lift_home_reference", "park_known"}
+            else _FOCUS_XY_RECOVERY_TIMEOUT_SECONDS if action == "recover_xy"
             else _FOCUS_OPERATION_TIMEOUT_SECONDS
         )
         focus_bounds = FocusXYBounds(self.settings.work_area, self.laser_settings.guarded_output_polygon_mm)
@@ -4545,7 +4547,7 @@ class MachineService:
             if probe is None:
                 raise MachineError("Connect the shared Ender controller before laser focus")
 
-            def recovery_configuration_valid():
+            def split_home_configuration():
                 return (
                     self.hardware_enabled is True and self.settings.allow_motion is True
                     and self.settings.backend == "serial" and self.settings.home_before_photo is True
@@ -4554,8 +4556,19 @@ class MachineService:
                     and self._secondary_air_assist.owner is probe.owner
                     and Path(session.resolved_endpoint).resolve() != Path(probe.owner.session.port).resolve()
                     and self._z_probe is probe
-                    and self._laser_focus.requires_clearance
                 )
+
+            def recovery_configuration_valid():
+                return split_home_configuration() and self._laser_focus.requires_clearance
+
+            if action == "lift_home_reference" and (
+                not split_home_configuration() or self._laser_focus.requires_clearance
+                or self._laser_focus.xy_recovery_pending_reference
+                or self._controller_state not in {ControllerState.READY_MOTION, ControllerState.READY_HOME_REQUIRED}
+                or not self.settings.work_area.contains(self.settings.photo_x, self.settings.photo_y,
+                                                        self.laser_settings.boundary_margin_mm)
+            ):
+                raise SafetyError("Raised Home requires an idle split controller and a clear recovery state")
 
             def xy_recovery_available():
                 return (recovery_configuration_valid()
@@ -4596,7 +4609,7 @@ class MachineService:
                 and self._laser_focus.retain_z_reference(probe.owner.generation) is not None
                 and not self._laser_focus.xy_recovery_pending_reference
             )
-            if not retained_clearance and action not in {"status", "recover", "recover_xy", "forget", "clear_surface", "set_xy_offset", "set_honeycomb_height"}:
+            if not retained_clearance and action not in {"status", "recover", "recover_xy", "lift_home_reference", "park_known", "forget", "clear_surface", "set_xy_offset", "set_honeycomb_height"}:
                 if (self._controller_state is not ControllerState.READY_MOTION
                     or not self._coordinate_reference_ready
                     or self._coordinate_reference_session_generation != session.generation
@@ -4635,8 +4648,9 @@ class MachineService:
                         )
                     ):
                         raise MachineError("Retained Z clearance authority changed")
-                    if action == "recover_xy" and (
-                        not recovery_configuration_valid()
+                    if action in {"recover_xy", "lift_home_reference"} and (
+                        not split_home_configuration()
+                        or (action == "recover_xy" and not self._laser_focus.requires_clearance)
                         or recovery_configuration != (
                             self.settings.photo_x, self.settings.photo_y, self.settings.mainboard_max_z_mm,
                             self.laser_settings.travel_feed_mm_min,
@@ -4670,7 +4684,7 @@ class MachineService:
                     raise SafetyError("Probe XY alignment requires verified GRBL coordinates")
                 with write_guard():
                     pass
-                if action == "recover_xy":
+                if action in {"recover_xy", "lift_home_reference"}:
                     modal, offsets = GRBL_DIALECT.coordinate_state_query_commands
                     def query(command):
                         return self.send_command(
@@ -4767,6 +4781,17 @@ class MachineService:
                     if action == "reuse_workpiece" or (self._laser_focus.xy_sequence and action in {"measure", "measure_workpiece", "jog", "teach", "preview", "move"}):
                         check_focus_xy(self._jog_position_mm, guard)
 
+                    def park_after_lift():
+                        self._prepare_photo_position_locked(
+                            operation_stop_epoch=epoch, park_at_photo_position=True,
+                            capture_home_position=False, allow_rehome=True, raised_reference_guard=guard,
+                        )
+                        check_focus_xy((self.settings.photo_x, self.settings.photo_y), guard)
+                        # Home revoked the old XY pose and focus session. Rebind this
+                        # in-flight reference only after the new parked pose is verified.
+                        with guard():
+                            self._laser_focus.session = (secondary_generation, session.generation, epoch)
+
                     def execute_focus(focus_action):
                         return self._laser_focus.execute(
                             probe.owner, probe, focus_action, confirmed=confirmed, value=value,
@@ -4774,10 +4799,12 @@ class MachineService:
                             measurement_id=measurement_id, preview_id=preview_id,
                             maximum=validate_max_z(self.settings.mainboard_max_z_mm),
                             primary_generation=session.generation, stop_epoch=epoch,
-                            xy=self._jog_position_mm or (0., 0.), guard=guard,
+                            xy=(self.settings.photo_x, self.settings.photo_y) if action == "lift_home_reference"
+                            else self._jog_position_mm or (0., 0.), guard=guard,
                             on_motion_start=motion_start,
                             on_failure=lambda: self.request_stop(_recover=False),
                             move_xy=move_focus_xy,
+                            park_after_lift=park_after_lift if action == "lift_home_reference" else None,
                             laser_spot_offset=(self.laser_settings.spot_offset_x_mm,
                                                self.laser_settings.spot_offset_y_mm),
                         )
@@ -4813,7 +4840,19 @@ class MachineService:
                             pass
                         return result, firmware
 
-                    if action == "recover_xy":
+                    if action == "park_known":
+                        before = execute_focus("status")
+                        if (not split_home_configuration() or self._laser_focus.xy_recovery_pending_reference
+                                or before["current_readback"]["z_known"] is not True):
+                            raise SafetyError("Z reference changed; refresh Home before moving XY")
+                        with guard():
+                            pass
+                        with self.operation_scope(epoch):
+                            self.prepare_photo_position()
+                        with guard():
+                            pass
+                        result = execute_focus("status")
+                    elif action == "recover_xy":
                         self._laser_focus.invalidate()
                         probe.invalidate()
                         self._z_probe_result = None
@@ -4836,7 +4875,7 @@ class MachineService:
                     else:
                         result = execute_focus("status" if action == "recover" else action)
                     result["action"] = action
-                    if action == "reference":
+                    if action in {"reference", "lift_home_reference"}:
                         self._z_retention_reason = "Fresh Z reference established; a clean idle exit can save it"
                     result["xy_recovery_available"] = xy_recovery_available()
                     result["z_retention"] = self._retained_z_status()
@@ -5168,17 +5207,18 @@ class MachineService:
             finally:
                 self._z_probe_active = False
 
-    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float) -> dict[str, Any]:
+    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float, *, full_control: bool = False) -> dict[str, Any]:
         """Make one laser-off XY move from the last trusted jog pose.
 
         Home / park establishes the starting pose.  Incremental requests are
         converted to absolute moves so controller modal state cannot change
-        their meaning. Jogging intentionally does not apply the configured work
-        area because it is also the operator's tool for measuring that area.
+        their meaning. Only explicit full control permits targets outside the work area.
         Any attempted jog move invalidates the cached pose until the planner
         confirms completion.
         """
 
+        if type(full_control) is not bool:
+            raise SafetyError("Full control must be an exact boolean")
         values = {
             "X jog distance": dx_mm,
             "Y jog distance": dy_mm,
@@ -5240,10 +5280,11 @@ class MachineService:
 
             if self._laser_focus.requires_clearance:
                 raise SafetyError("Return Z to the selected focus clearance before XY jogging")
-            self._laser_focus.clear_surface()
             current_x, current_y = self._jog_position_mm
             target_x = round(current_x + dx, 3)
             target_y = round(current_y + dy, 3)
+            if not full_control and not self.settings.work_area.contains(target_x, target_y):
+                raise SafetyError("Jog target is outside the configured work area")
             if target_x == current_x and target_y == current_y:
                 raise SafetyError("Jog distance is below the 0.001 mm controller resolution")
 
@@ -5262,6 +5303,7 @@ class MachineService:
                 )
                 transcript.append({"command": command, "responses": responses})
 
+            self._laser_focus.clear_surface()
             execute("M5")
             execute("G21")
             execute("G90")

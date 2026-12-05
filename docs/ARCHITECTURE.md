@@ -1,5 +1,9 @@
 # Architecture
 
+## Guarded desktop controls
+
+The desktop sends the manual XY override explicitly for one jog. The Pi validates bounds by default and checks the lift before XY Home. The sequential probe button delegates each step to the existing guarded machine operation.
+
 ## Desktop text engraving
 
 The text dialog also offers single-line, raster-filled, and outline-plus-filled

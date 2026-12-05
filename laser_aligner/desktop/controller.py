@@ -3262,12 +3262,14 @@ class DesktopController(QtCore.QObject):
             requires_controller=True,
         )
 
-    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float) -> None:
+    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float, *, full_control: bool = False) -> None:
+        options = {} if full_control is False else {"full_control": full_control}
         self._run(
             lambda: self.runtime.context.machine.jog(
                 dx_mm,
                 dy_mm,
                 feed_mm_min,
+                **options,
             ),
             on_success=self._jog_complete,
             label="Jog",

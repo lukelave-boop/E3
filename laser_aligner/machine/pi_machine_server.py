@@ -135,6 +135,7 @@ SERVER_CAPABILITIES = (
     "pi-thickness-focus-v2",
     "pi-manual-workpiece-height-v1",
     "pi-saved-workpiece-v1",
+    "pi-guarded-jog-home-v1",
     "pi-creality-z-probe-v1",
     CAPABILITY_PI_OWNED_JOBS,
     CAPABILITY_PI_SECONDARY_MARLIN_FAN,
@@ -208,7 +209,7 @@ SERVER_ACTION_SCHEMAS: dict[str, dict[str, tuple[str, ...] | str]] = {
     },
     ACTION_MACHINE_JOG: {
         "required": ("dx_mm", "dy_mm", "feed_mm_min"),
-        "optional": (),
+        "optional": ("full_control",),
         "response": ("result",),
     },
     ACTION_MACHINE_PROBE_Z: {
@@ -960,6 +961,7 @@ class PiMachineServer:
                         "feed_mm_min",
                         positive=True,
                     ),
+                    full_control=_exact_bool(request.get("full_control", False), "full_control"),
                     expected_session_generation=expected_generation,
                 )
             }

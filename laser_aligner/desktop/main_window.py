@@ -1347,7 +1347,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
             lambda: self.open_machine_setup(2)
         )
 
-        self.machine_panel.parkRequested.connect(self.controller.park_at_camera_pose)
+        self.machine_panel.fullJogRequested.connect(
+            lambda dx, dy, feed: self.controller.jog(dx, dy, feed, full_control=True)
+        )
         self.machine_panel.jogRequested.connect(self.controller.jog)
         self.mainboard_z = MainboardZCoordinator(
             self.machine_panel.z_control, self.controller, self,
@@ -1357,6 +1359,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             main_view=self.workspace,
         )
         self.machine_panel.z_control.attach_focus_workspace(self.focus_workspace)
+        self.focus_workspace.panel.install_machine_controls(self.machine_panel)
         self.console_panel.commandSubmitted.connect(self.controller.send_diagnostic)
         self.controller.diagnosticOutput.connect(self.console_panel.append_line)
         self.material_panel.applyPresetRequested.connect(self.apply_material_preset)

@@ -316,12 +316,8 @@ emission has stopped or that the area is safe to enter.
 - Verify that Home / park succeeds after every controller connection or reset.
   The desktop repeats this homing/parking preflight automatically at job start;
   a failed preflight blocks motion and arming.
-- Desktop Jog is a laser-off positioning aid, not a safety-rated limit finder.
-  It requires a current Home / park position, begins each move with `M5`, and
-  intentionally does not enforce the configured work-area rectangle so that
-  rectangle can be measured. Start with a small step and conservative feed,
-  keep the path clear, and use the physical emergency stop for an actual
-  emergency. If an axis was moved by hand, Home / park again before jogging.
+- Desktop Jog starts with work-area limits on; the machine service rejects a rounded XY jog target outside the configured rectangle. Full control explicitly permits manual XY travel beyond that rectangle. Clearance, feed, arming, controller-session and motion-permission guards still apply. Physical obstacles may lie inside the rectangle. Home again after lost steps or manual axis movement.
+- With unknown reset Z, the daily Home / park / reference action requires physical confirmation of a stowed probe, at least 5 mm of headroom, and a clear XY search and parking path at the raised height. It verifies the relative upward lift and parked XY before native border homing. An interrupted probe follows its existing separate recovery path. These software checks are not safety-rated.
 - A successful powered serial job automatically issues primary-controller `M5`,
   waits behind all accepted toolpath motion, homes, parks at the configured
   camera pose, waits for that move to finish, and verifies continuous GRBL

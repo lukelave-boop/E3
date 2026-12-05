@@ -57,6 +57,7 @@ class LaserFocusPanel(QtWidgets.QWidget):
         self._result: dict[str, Any] = {}
         self._received_at: float | None = None
         self._live_z = EnderZTelemetry()
+        self.compact_home = self.compact_probe = None
         self._busy = False
         self._pending = False
         self._preview_id: str | None = None
@@ -465,6 +466,92 @@ class LaserFocusPanel(QtWidgets.QWidget):
         self._display_timer.timeout.connect(self._sync_z_display)
         self._display_timer.start()
         self._sync()
+
+    def install_machine_controls(self, machine_panel):
+        self.compact_home = machine_panel.park_button
+        self.compact_home.setProperty("focusOwned", True)
+        machine_panel.parkRequested.connect(self._daily_home)
+        self.compact_probe = QtWidgets.QPushButton("Position probe", machine_panel.jog_group)
+        machine_panel.jog_group.layout().addWidget(self.compact_probe, 5, 0, 1, 3)
+        self.compact_probe.clicked.connect(self._daily_probe)
+        self.next_step.hide()
+        self.reference_group.hide()
+        self.preview_group.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.clear_action = self.preview_group.addAction("Clear measurement")
+        self.clear_action.triggered.connect(lambda: self.request("clear_surface"))
+        self._sync()
+
+    def _daily_home_action(self):
+        if self._reference_only():
+            return "reference"
+        if (self._result.get("current_readback") or {}).get("z_known") is not True:
+            return "lift_home_reference"
+        return "park" if self._result.get("reference_ready") is True else "home_reference"
+
+    def _daily_probe_action(self):
+        sequence = self._result.get("xy_sequence") or {}
+        if sequence.get("phase") == "probe" and not self._result.get("surface"):
+            return "measure"
+        return "move" if self._camera_target else "position"
+
+    def _confirm_daily(self, title, prompt, action, current_action, callback):
+        from .motion_confirmation import confirm_motion
+
+        session = _session(self._status)
+        generation = (self._result.get("ender") or {}).get("generation")
+        reference = self._result.get("reference_id")
+        def accepted():
+            if (self.isVisible() and self.fresh() and not self._pending and not self._busy
+                    and _read_allowed(self._status) and _session(self._status) == session
+                    and (self._result.get("ender") or {}).get("generation") == generation
+                    and self._result.get("reference_id") == reference and current_action() == action):
+                self.path_clear.setChecked(True)
+                callback()
+        confirm_motion(self, title, prompt, accepted)
+
+    def _daily_home(self):
+        self._sync()
+        if not self.compact_home.isEnabled():
+            return
+        action = self._daily_home_action()
+        if action == "park":
+            self.actionRequested.emit("park_known", {"confirmed": True, "clearance_z_mm": self._clearance_value()})
+            return
+        def proceed():
+            self._sync()
+            if not self.compact_home.isEnabled() or self._daily_home_action() != action:
+                return
+            if action == "lift_home_reference":
+                self.actionRequested.emit(action, {"confirmed": True, "clearance_z_mm": self._clearance_value()})
+            else:
+                self.request(action)
+        self._confirm_daily("Home / park and reference",
+                            "Confirm the probe is stowed, there is 5 mm of upward headroom, "
+                            "and the entire XY homing, parking and Z reference path is clear.",
+                            action, self._daily_home_action, proceed)
+
+    def _daily_probe(self):
+        self._sync()
+        if not self.compact_probe.isEnabled():
+            return
+        action = self._daily_probe_action()
+        def proceed():
+            self._sync()
+            if action != self._daily_probe_action() or not self.compact_probe.isEnabled():
+                return
+            if action == "measure":
+                self.request("measure")
+            elif action == "move":
+                if self.can_move_probe():
+                    self.cameraMoveRequested.emit()
+            elif self.position_probe.isEnabled():
+                self.position_probe.setChecked(True)
+        if action == "measure" or not self.path_clear.isChecked():
+            self._confirm_daily("Probe workpiece",
+                                "Confirm a solid, flat probe spot, the gauge removed, and clear Z and XY paths.",
+                                action, self._daily_probe_action, proceed)
+        else:
+            proceed()
 
     def fresh(self) -> bool:
         return self._received_at is not None and time.monotonic() - self._received_at <= FRESH_SECONDS
@@ -964,6 +1051,8 @@ class LaserFocusPanel(QtWidgets.QWidget):
         saved_available = (type(saved) is dict and self._result.get("saved_workpiece_available") is True)
         self.reuse_note.setVisible(bool(not self.calibration_mode and saved_available))
         self.clear_surface.setEnabled(bool(ready and (surface or self._result.get("job_focus") or saved_available)))
+        if self.compact_home is not None:
+            self.clear_action.setEnabled(self.clear_surface.isEnabled())
         if self.calibration_mode:
             self.forget.setEnabled(bool(ready and self._result.get("calibration")
                                         and self._result.get("calibration_persistent") is True))
@@ -991,6 +1080,33 @@ class LaserFocusPanel(QtWidgets.QWidget):
         self.position_probe.setText("Move probe here" if self._camera_target else "Position probe")
         self.position_probe.setToolTip("Move to the selected point at clearance; gauge removed and full XY path clear."
                                        if self._camera_target else f"Select a probe target in the {self._camera_location}.")
+        if self.compact_home is not None:
+            action = self._daily_home_action()
+            self.compact_home.setText({"park": "Home / park", "reference": "Reference border"}.get(
+                action, "Home / park / reference"))
+            self.compact_home.setToolTip("Lift Z 5 mm, home and park XY, then reference the border"
+                                         if action == "lift_home_reference" else self.reference.toolTip())
+            self.compact_home.setEnabled(bool(
+                ready and self._result.get("available") is True
+                and (self._result.get("current_readback") or {}).get("fresh") is True
+                and clearance is not None and (projection.can_jog if reference_only else projection.can_home)
+                and (reference_only or not requires_clearance or known)
+            ))
+            step = self._daily_probe_action()
+            self.compact_probe.setText({"position": "Position probe", "move": "Move probe here",
+                                        "measure": "Measure surface"}[step])
+            self.compact_probe.setToolTip(self.camera_target.text() if step != "measure"
+                                         else "Measure the surface at the positioned probe")
+            may_select = (ready and projection.can_jog and known and reference and at_clearance
+                          and not requires_clearance and not recovery_reference_only and offset_valid
+                          and not self._offset_edited and self._result.get("position_probe_available") is True
+                          and z is not None and clearance is not None and abs(z - clearance) <= .05
+                          and (self._camera_live or (self._camera_refresh_available and step == "position")))
+            may_measure = (ready and projection.can_jog and clearance is not None and known and reference
+                           and not recovery_reference_only and not requires_clearance and probe_phase
+                           and self.height_mode.currentData() != "manual"
+                           and self._result.get("thickness_focus_available") is True)
+            self.compact_probe.setEnabled(bool(may_measure if step == "measure" else may_select))
         if not selection_ready and self.position_probe.isChecked():
             self.position_probe.setChecked(False)
         if self.calibration_mode:
@@ -1045,7 +1161,8 @@ class LaserFocusPanel(QtWidgets.QWidget):
                 control.setVisible(manual)
             self.manual_thickness.setEnabled(editable)
             self.manual_apply.setEnabled(bool(
-                manual and editable and moving and known and reference and not requires_clearance
+                manual and editable and (moving or (self.compact_home is not None and projection.can_jog))
+                and known and reference and not requires_clearance
                 and not recovery_reference_only and z is not None and clearance is not None
                 and abs(z - clearance) <= .05 and self._result.get("calibration_compatible") is True
                 and self._result.get("manual_height_available") is True
@@ -1169,6 +1286,11 @@ class LaserFocusPanel(QtWidgets.QWidget):
 
     def request(self, action: str, value: float | None = None) -> None:
         self._sync()
+        if (action == "set_workpiece_height" and self.compact_home is not None
+                and self.manual_apply.isEnabled() and not self.path_clear.isChecked()):
+            self._confirm_daily("Apply workpiece height", "Confirm the workpiece height and clear paths.",
+                                action, lambda: action, lambda: self.request(action))
+            return
         if action == "set_job_gap":
             if self._can_set_job_gap():
                 self.actionRequested.emit(action, {"confirmed": True, "gap_mm": float(self.gap.currentData())})
@@ -1455,6 +1577,12 @@ class LaserFocusCoordinator(QtCore.QObject):
             arguments = dict(arguments, _gap_epoch=self._parameter_epoch)
         if action not in {"status", "recover"} and not self.panel.fresh():
             return
+        if action == "lift_home_reference" and (
+            arguments.get("confirmed") is not True or self.panel.compact_home is None
+            or not self.panel.compact_home.isEnabled() or not self.panel.path_clear.isChecked()
+            or self.panel._daily_home_action() != action
+        ):
+            return
         if action == "recover" and (arguments.get("confirmed") is not True
                                      or not self.panel.reconnect_ender.isEnabled()):
             return
@@ -1551,7 +1679,10 @@ class LaserFocusCoordinator(QtCore.QObject):
                 check_home_authority()
                 self._home_refresh_pending = True
                 try:
-                    machine.prepare_photo_position()
+                    if self.panel.compact_home is not None:
+                        method("park_known", confirmed=True, clearance_z_mm=arguments["clearance_z_mm"])
+                    else:
+                        machine.prepare_photo_position()
                     # Verify cancellation before a new read even when the
                     # successful Home reply has invalidated the remote cache.
                     check_home_authority(require_readable=False)
