@@ -1,5 +1,9 @@
 # Laser Camera Aligner / E3 Positioning System
 
+## Home laser controls
+
+Existing configured Windows installations receive the guarded jog, Home and probe controls through the regular desktop update channel. See [desktop updates](docs/UPDATES.md#updating-a-configured-home-pc).
+
 Desktop text includes **Single-line engrave** with **Twin Sans** as the default,
 plus selectable **Relief SingleLine**,
 **Hershey Sans**, and **Hershey Script** fonts,

@@ -180,20 +180,12 @@ def test_material_recipe_open_and_save_keep_canonical_speed(app, tmp_path):
     assert panel._form_preset().speed_mm_min == 2400
 
 
-def test_jog_percentage_uses_travel_ceiling_and_limit_change_never_clamps_command(app):
+def test_fixed_jog_speed_respects_a_lower_travel_ceiling(app):
     panel = MachinePanel(max_travel_feed_mm_min=6000)
-    panel.jog_group.setEnabled(True)
     requests = []
     panel.jogRequested.connect(lambda *args: requests.append(args))
-    _enter(panel.jog_speed, "50")
     panel._jog(1, 0)
-    assert requests[-1] == (0.1, 0, 3000)
+    assert requests == [(0.1, 0, 2000)]
     panel.set_status({"max_travel_feed_mm_min": 1200})
-    assert panel.jog_speed.value() == 3000
-    assert panel.jog_speed.text() == "250 %"
     panel._jog(1, 0)
-    assert len(requests) == 1
-    panel.jog_group.setEnabled(True)
-    _enter(panel.jog_speed, "50")
-    panel._jog(1, 0)
-    assert requests[-1] == (0.1, 0, 600)
+    assert requests[-1] == (0.1, 0, 1200)

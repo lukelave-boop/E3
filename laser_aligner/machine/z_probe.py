@@ -150,7 +150,7 @@ class CrealityZProbe:
 
     def native_cycle_test(
         self, *, guard: WriteGuardFactory, on_motion_start: Callable[[], None] = lambda: None,
-        expected_firmware: str | None = None,
+        expected_firmware: str | None = None, after_lift: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """One operator-confirmed native Z homing cycle, without a height result.
 
@@ -206,6 +206,17 @@ class CrealityZProbe:
         raised = parse_position(self._execute("M114", guard))
         if abs(raised - initial - 5.0) > 0.05:
             raise MachineError("Initial upward clearance lift was not confirmed; native homing not started")
+        if after_lift is not None:
+            if not reset_position:
+                raise SafetyError("Raised Home requires the Ender reset position")
+            after_lift()
+            # Only continue the native reference on the same stowed, lifted Ender.
+            after_flags = [line.strip().lower() for line in self._execute("M119", guard)]
+            if ([line for line in after_flags if line.startswith("z_min:")] != ["z_min: triggered"]
+                    or [line for line in after_flags if line.startswith("test_axis_known_z_flag")]
+                    != ["test_axis_known_z_flag = false"]
+                    or abs(parse_position(self._execute("M114", guard)) - raised) > .05):
+                raise MachineError("Ender state changed during XY park; border reference cancelled")
         # R0 omits G28's redundant initial clearance; the host just completed it.
         # Firmware owns deployment, fast approach, bump, slow approach and stow.
         self._execute("G28 Z R0", guard)

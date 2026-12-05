@@ -1,5 +1,9 @@
 # Changelog
 
+## Guarded controls for existing Windows installations
+
+The regular desktop includes bounded XY jogging, lift-first Home when Z is unknown, and the sequential position, move and measure probe control.
+
 ## Camera Trace detection area (2026-11-14)
 
 - Add **Select detection area** and **Clear area** for non-grid camera tracing.

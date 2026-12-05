@@ -2147,6 +2147,8 @@ class RemoteMachineService:
             raise MachineError("Update the E3 Pi service to use taught laser focus")
         if action == "set_workpiece_height" and MANUAL_HEIGHT_CAPABILITY not in (self._node_capabilities or ()):
             raise MachineError("Update the Pi companion before entering manual workpiece height")
+        if action in {"lift_home_reference", "park_known"} and "pi-guarded-jog-home-v1" not in (self._node_capabilities or ()):
+            raise MachineError("Update the Pi companion to lift Z before XY Home")
         if action == "reuse_workpiece" and "pi-saved-workpiece-v1" not in (self._node_capabilities or ()):
             raise MachineError("Update the Pi companion before reusing saved material setup")
         if action in {"measure_workpiece", "set_honeycomb_height", "set_workpiece_height"} and THICKNESS_CAPABILITY not in (self._node_capabilities or ()):
@@ -2179,8 +2181,15 @@ class RemoteMachineService:
                 "control": action, "confirmed": confirmed, "value": value,
                 "clearance_z_mm": clearance_z_mm, "gap_mm": gap_mm,
                 "measurement_id": measurement_id, "preview_id": preview_id,
-            }, timeout=_FOCUS_XY_RECOVERY_RPC_TIMEOUT_SECONDS if action == "recover_xy" else 125.0)
+            }, timeout=_FOCUS_XY_RECOVERY_RPC_TIMEOUT_SECONDS + 125.0 if action in {"lift_home_reference", "park_known"}
+                else _FOCUS_XY_RECOVERY_RPC_TIMEOUT_SECONDS if action == "recover_xy" else 125.0)
         result = self._response_mapping(response, "result")
+        if action == "lift_home_reference" and (
+            result.get("action") != action or result.get("reference_ready") is not True
+            or result.get("requires_clearance") is not False
+            or (result.get("current_readback") or {}).get("z_known") is not True
+        ):
+            raise PiJobProtocolError("Pi did not confirm the raised Home and border reference")
         if action == "set_workpiece_height":
             plan = result.get("job_focus")
             if (result.get("manual_height_available") is not True or type(plan) is not dict
@@ -2370,16 +2379,21 @@ class RemoteMachineService:
         self._commit_current_response(response, action=ACTION_MACHINE_PROBE_Z)
         return result
 
-    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float) -> dict[str, Any]:
+    def jog(self, dx_mm: float, dy_mm: float, feed_mm_min: float, *, full_control: bool = False) -> dict[str, Any]:
         self._require_hardware_authority()
         generation = self._operation_stop_epoch()
         self._require_operation_current(generation)
         self._require_capabilities()
         self._require_controller_session_capability()
         self._require_operation_current(generation)
+        if type(full_control) is not bool:
+            raise SafetyError("Full control must be an exact boolean")
+        if "pi-guarded-jog-home-v1" not in (self._node_capabilities or ()):
+            raise MachineError("Update the Pi companion to use guarded jog controls")
         response = self._rpc(
             ACTION_MACHINE_JOG,
             {
+                "full_control": full_control,
                 "dx_mm": dx_mm,
                 "dy_mm": dy_mm,
                 "feed_mm_min": feed_mm_min,

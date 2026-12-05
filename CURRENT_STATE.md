@@ -1,5 +1,9 @@
 # Current repository state
 
+## Existing Home PC update candidate
+
+The regular desktop candidate carries the guarded jog, lift-first Home and sequential probe controls. Its source and test changes are isolated from the private Pi setup and calibration. The earlier second-PC package is version 0.8.47 and uses the regular development update manifest. An in-place update on that PC has not yet been verified.
+
 ## 2026-11-14 - Automatic saved material focus: verified build, installation pending
 
 Implemented on authoritative main without importing unrelated shared-tree work.

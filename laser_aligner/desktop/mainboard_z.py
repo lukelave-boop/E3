@@ -53,6 +53,7 @@ class MainboardZPanel(QtWidgets.QGroupBox):
     def __init__(self, parent: QtWidgets.QWidget | None = None, *, maximum_only: bool = False,
                  daily: bool = False) -> None:
         super().__init__("Z axis · Ender", parent)
+        self.compact_controls = False
         self.maximum_only = maximum_only
         self.daily = daily
         self._machine_status: dict[str, Any] = {}
@@ -289,7 +290,7 @@ class MainboardZPanel(QtWidgets.QGroupBox):
             self.active_maximum.setText(f"Active maximum: {maximum:g} mm{suffix}")
         can_jog = (
             ready and fresh and self._machine_status.get("allow_motion") is True
-            and self._result.get("z_known") is True and self.confirm.isChecked()
+            and self._result.get("z_known") is True and (self.compact_controls or self.confirm.isChecked())
         )
         z = _number(self._result.get("z_mm"))
         step = float(self.step.currentData())
@@ -314,6 +315,18 @@ class MainboardZPanel(QtWidgets.QGroupBox):
     def _jog(self, direction: int) -> None:
         self.expire()
         button = self.up if direction > 0 else self.down
+        if self.compact_controls and button.isEnabled() and not self.confirm.isChecked():
+            delta = direction * float(self.step.currentData())
+            session = _session(self._machine_status)
+            def accepted():
+                self.expire()
+                if (session == _session(self._machine_status) and button.isEnabled()
+                        and direction * float(self.step.currentData()) == delta):
+                    self.confirm.setChecked(True)
+                    self._jog(direction)
+            from .motion_confirmation import confirm_motion
+            confirm_motion(self, "Jog Z", "Confirm the probe is stowed and the Z path is clear.", accepted)
+            return
         if button.isEnabled():
             self.jogRequested.emit(direction * float(self.step.currentData()))
 

@@ -3020,6 +3020,7 @@ class TracePanel(QtWidgets.QWidget):
 
 class MachinePanel(QtWidgets.QWidget):
     parkRequested = QtCore.Signal()
+    fullJogRequested = QtCore.Signal(float, float, float)
     jogRequested = QtCore.Signal(float, float, float)
 
     def __init__(
@@ -3041,14 +3042,13 @@ class MachinePanel(QtWidgets.QWidget):
         self.park_button.setToolTip("Home and park at the configured camera pose")
         layout.addWidget(self.park_button)
 
-        coordinates = QtWidgets.QHBoxLayout()
+        coordinates = self.coordinates = QtWidgets.QHBoxLayout()
         coordinates.setSpacing(4)
         self.x_position = AxisPositionReadout("X")
         self.y_position = AxisPositionReadout("Y")
         for readout in (self.x_position, self.y_position):
             readout.setToolTip("Position after completed Home / jog in mm; unavailable during motion.")
             coordinates.addWidget(readout)
-        coordinates.addStretch(1)
         layout.addLayout(coordinates)
 
         self.jog_group = QtWidgets.QGroupBox("Jog")
@@ -3061,8 +3061,7 @@ class MachinePanel(QtWidgets.QWidget):
             self.jog_step.addItem(f"{value:g} mm", value)
         self.jog_step.setEditable(True)
         self.jog_step.setToolTip("Jog distance; enter a value in mm or in")
-        self.jog_speed = PercentageSpeedSpinBox(max_travel_feed_mm_min, limit_kind="travel")
-        self.jog_speed.setValue(2000.0)
+        self._jog_feed_limit = max_travel_feed_mm_min
         self.jog_up = QtWidgets.QPushButton("Y+")
         self.jog_down = QtWidgets.QPushButton("Y−")
         self.jog_left = QtWidgets.QPushButton("X−")
@@ -3073,19 +3072,34 @@ class MachinePanel(QtWidgets.QWidget):
         jog_layout.addWidget(self.jog_down, 2, 1)
         jog_layout.addWidget(QtWidgets.QLabel("Step"), 3, 0)
         jog_layout.addWidget(self.jog_step, 3, 1, 1, 2)
-        jog_layout.addWidget(QtWidgets.QLabel("Speed"), 4, 0)
-        jog_layout.addWidget(self.jog_speed, 4, 1, 1, 2)
+        limits = QtWidgets.QHBoxLayout()
+        limits.addWidget(QtWidgets.QLabel("Work-area limits"))
+        self.jog_limits = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.jog_limits.setRange(0, 1)
+        self.jog_limits.setFixedWidth(46)
+        self.jog_limits.setAccessibleName("Manual XY jog limits")
+        self.jog_limits.setToolTip("Full control permits XY jogs beyond the work area")
+        limits.addWidget(self.jog_limits)
+        limits.addWidget(QtWidgets.QLabel("Full control"))
+        limits.addStretch(1)
+        jog_layout.addLayout(limits, 4, 0, 1, 3)
         jog_layout.setColumnStretch(1, 1)
-        self.jog_note = _muted(
-            "Laser-off incremental moves from the last Home / park pose. "
-            "Jogging may move beyond the configured work area for limit measurement."
-        )
-        jog_layout.addWidget(self.jog_note, 5, 0, 1, 3)
         self.jog_group.setEnabled(False)
         layout.addWidget(self.jog_group)
 
         self.z_control = MainboardZPanel(self, daily=True)
-        layout.addWidget(self.z_control)
+        z = self.z_control
+        z.compact_controls = True
+        coordinates.addWidget(z.height)
+        for widget in (z.down, z.up, z.step):
+            coordinates.addWidget(widget)
+        z.step.setToolTip("Z jog step")
+        z.setTitle("")
+        z.setFlat(True)
+        z.readback_note.hide()
+        z.confirm.hide()
+        z.layout().itemAtPosition(1, 2).widget().hide()
+        layout.addWidget(z)
 
         self.safety_note = _muted(
             "Software stop requests feed hold, controller reset, and laser off. "
@@ -3101,8 +3115,8 @@ class MachinePanel(QtWidgets.QWidget):
         self.jog_right.clicked.connect(lambda: self._jog(1.0, 0.0))
 
     def _jog(self, x_direction: float, y_direction: float) -> None:
-        limit = self.jog_speed.speed_limit
-        if limit is None or not 1 <= self.jog_speed.value() <= limit:
+        limit = self._jog_feed_limit
+        if type(limit) not in {int, float} or not math.isfinite(limit) or limit < 1:
             self.state_label.setText("Choose a jog speed within the configured travel limit")
             return
         try:
@@ -3112,14 +3126,22 @@ class MachinePanel(QtWidgets.QWidget):
                 'Jog step must be a measurement such as "5 mm" or "0.25 in"'
             )
             return
-        self.jogRequested.emit(
+        if not math.isfinite(step) or step <= 0:
+            self.state_label.setText("Choose a positive jog step")
+            return
+        signal = self.fullJogRequested if self.jog_limits.value() else self.jogRequested
+        signal.emit(
             x_direction * step,
             y_direction * step,
-            self.jog_speed.value(),
+            min(2000.0, limit),
         )
 
     def set_status(self, status: dict[str, Any] | None) -> None:
+        previous_session = self._machine_status.get("controller_session_generation")
         self._machine_status = dict(status or {})
+        if (self._machine_status.get("connected") is not True
+                or previous_session != self._machine_status.get("controller_session_generation")):
+            self.jog_limits.setValue(0)
         self.z_control.set_machine_status(self._machine_status)
         self._ui_state = project_machine_state(
             self._machine_status,
@@ -3129,7 +3151,7 @@ class MachinePanel(QtWidgets.QWidget):
         if type(maximum_jog_feed) in {int, float} and math.isfinite(
             float(maximum_jog_feed)
         ) and float(maximum_jog_feed) > 0:
-            self.jog_speed.set_speed_limit(float(maximum_jog_feed))
+            self._jog_feed_limit = float(maximum_jog_feed)
         self.state_label.setText(
             self._ui_state.panel_summary(
                 self._machine_status.get("protocol", "unknown")
@@ -3168,13 +3190,16 @@ class MachinePanel(QtWidgets.QWidget):
                 else f"{axis} — mm"
             )
             readout.setText(text)
-        self.park_button.setEnabled(state.can_home)
+        if not self.park_button.property("focusOwned"):
+            self.park_button.setEnabled(state.can_home)
         self.jog_group.setEnabled(state.can_jog)
         self.jog_group.setToolTip(
-            "Laser-off move; configured work-area bounds are not applied"
+            "Laser-off XY jog"
             if state.can_jog
             else state.blocked_reason("Jog")
         )
+        if self.park_button.property("focusOwned"):
+            return
         self.park_button.setToolTip(
             "Home and park at the configured camera pose"
             if state.can_home

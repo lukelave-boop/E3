@@ -32,7 +32,7 @@ MANUAL_HEIGHT_CAPABILITY = "pi-manual-workpiece-height-v1"
 # Operator-reported rig datum (2026-09-06), explicitly selected for this workflow.
 HONEYCOMB_HEIGHT_MM = -1.5
 THICKNESS_POLICY = "linear-0-6mm-v2"
-ACTIONS = {"status", "reference", "measure", "jog", "teach", "preview", "move",
+ACTIONS = {"status", "park_known", "lift_home_reference", "reference", "measure", "jog", "teach", "preview", "move",
            "clearance", "clear_surface", "forget", "set_xy_offset", "align_probe", "align_laser",
            "position_probe", "recover", "recover_xy", "use_job", "forget_z", "set_job_gap", "measure_workpiece", "set_honeycomb_height", "set_workpiece_height", "reuse_workpiece"}
 _NUM = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
@@ -452,9 +452,13 @@ class LaserFocus:
     def _execute(self, owner, probe, action, *, confirmed, value, clearance_z_mm,
                 gap_mm, measurement_id, preview_id, maximum, primary_generation,
                 stop_epoch, xy, guard, on_motion_start, on_failure, move_xy=None,
-                laser_spot_offset=(0.0, 0.0), _telemetry_scope):
+                laser_spot_offset=(0.0, 0.0), park_after_lift=None, _telemetry_scope):
         validate_request(action, confirmed, value, clearance_z_mm, gap_mm, measurement_id, preview_id)
         requested_action = action
+        if action == "lift_home_reference":
+            if park_after_lift is None or self.requires_clearance or self.xy_recovery_pending_reference:
+                raise SafetyError("Raised Home cannot replace interrupted-probe recovery")
+            action = "reference"
         automatic = action == "measure_workpiece"
         if automatic:
             action = "measure"
@@ -595,6 +599,8 @@ class LaserFocus:
             self.saved_workpiece = None
             self.job_plan = None
         if action == "reference":
+            if park_after_lift is not None and (board["z_known"] or not -.25 <= current <= .25):
+                raise SafetyError("Raised Home requires fresh unknown Z at its reset position")
             self.drop_z_reference()
             self.session = session
             # Service admits reference only at the confirmed border. A previous
@@ -611,7 +617,7 @@ class LaserFocus:
                 raise SafetyError("Reference initial lift exceeds the configured ceiling")
             self.requires_clearance = True
             result = probe.native_cycle_test(guard=guard, on_motion_start=on_motion_start,
-                                             expected_firmware=firmware)
+                                             expected_firmware=firmware, after_lift=park_after_lift)
             transcript.extend(result["transcript"])
             board["z_known"] = True
             current = 20.0
