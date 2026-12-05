@@ -48,7 +48,10 @@ def test_machine_embeds_reference_without_setup_saved_z_controls(window, app):
                    for button in window.machine_panel.findChildren(QtWidgets.QPushButton))
     group_names = [group.title() for group in workspace.findChildren(QtWidgets.QGroupBox)
                    if group.isVisible()]
-    assert any("Reference and measure" in title for title in group_names)
+    assert workspace.panel.reference_group.isHidden()
+    assert workspace.panel.compact_home is window.machine_panel.park_button
+    assert workspace.panel.compact_home.isVisible()
+    assert workspace.panel.compact_probe.isVisible()
     assert not any("Preview and position" in title for title in group_names)
     assert workspace.panel.teach is None
     workspace.set_machine_status(status())
@@ -58,7 +61,7 @@ def test_machine_embeds_reference_without_setup_saved_z_controls(window, app):
     app.processEvents()
     assert not workspace.panel.z_retention_group.isVisible()
     assert not workspace.panel.forget_z.isVisible()
-    assert workspace.panel.reference.text() == "Home / park XY"
+    assert workspace.panel.compact_home.text() == "Home / park"
 
 
 @pytest.mark.parametrize("state, visible, enabled", [
@@ -313,12 +316,13 @@ def test_z_status_text_keeps_its_wrapped_height(window, app, width, font_size):
                             thickness_focus_available=True, workpiece_focus_available=True))
     panel.height_mode.setCurrentIndex(1)
     z = window.machine_panel.z_control
-    z.readback_note.setText("Unreferenced controller position\nLive Z telemetry during reference movement; not an encoder measurement.")
     window.resize(1395, 1003)
     window.resizeDocks([window.layer_dock], [width], QtCore.Qt.Orientation.Horizontal)
     app.processEvents()
-    labels = [z.readback_note, panel.next_step, panel.range_note, panel.position_note,
-              panel.manual_note, panel.thickness_note, panel.target, panel.job_note]
+    assert z.height.isVisible()
+    for label in (z.readback_note, panel.next_step, panel.range_note, panel.position_note):
+        assert not label.isVisible()
+    labels = [panel.manual_note, panel.thickness_note, panel.target, panel.job_note]
     for label in labels:
         assert label.isVisible()
         required = label.heightForWidth(label.width())

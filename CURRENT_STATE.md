@@ -4,6 +4,8 @@
 
 The regular desktop candidate carries the guarded jog, lift-first Home and sequential probe controls. Its source and test changes are isolated from the private Pi setup and calibration. The earlier second-PC package is version 0.8.47 and uses the regular development update manifest. An in-place update on that PC has not yet been verified.
 
+Windows core CI passed 7,669 tests. The POSIX controller suite and Marlin probe build and tests also passed. The Windows desktop run passed 9,786 tests and identified five layout expectations for controls that moved. The updated layout tests check the visible Home and probe buttons and text wrapping at two dock widths and two font sizes. Physical motion, camera operation and an upgrade on the configured second PC still require operator verification.
+
 ## 2026-11-14 - Automatic saved material focus: verified build, installation pending
 
 Implemented on authoritative main without importing unrelated shared-tree work.
