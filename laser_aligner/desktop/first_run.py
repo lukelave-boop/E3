@@ -575,6 +575,12 @@ def run_first_run_setup(
         if template_config is not None
         else _default_template_config()
     )
+    if template_config is not None and template.name == "default.json" and parent is None:
+        from ..home_setup import auto_setup
+
+        home = auto_setup()
+        if home is not None:
+            return FirstRunResult(home, False)
     wizard = FirstRunWizard(template, parent)
     try:
         if wizard.exec() != QtWidgets.QDialog.DialogCode.Accepted:
