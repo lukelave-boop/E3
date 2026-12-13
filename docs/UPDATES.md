@@ -8,11 +8,32 @@ E3 separates replaceable application files from persistent machine/user state.
 
 Release checks require the Windows installer product version, Windows and Linux
 bundle metadata, and update manifest to agree on version and exact revision.
-The package validation workflows build and inspect artifacts without starting
-E3. Publication remains gated on the full compatibility workflow.
+The Windows package jobs inspect frozen code and native profile paths, then
+launch the built EXE in a disposable profile to verify the first-run setup
+window, cancellation and setup on relaunch. Publication remains gated on the
+full compatibility workflow.
 The Windows PE reader removes only Inno Setup's documented trailing ASCII-space
 padding and records the raw resource value in CI. Other whitespace and all
 JSON identity fields remain subject to the exact comparison.
+
+## First launch on a new PC
+
+A normal release download starts machine setup when only the bundled default
+template is available. Canceling closes E3 without creating a saved machine;
+the next launch opens setup again. Completing setup saves `network-local.json`
+inside the build's independent user state, which later launches use.
+
+The packaged launcher must not turn its automatically selected `default.json`
+into an explicit `--config` argument. Doing so bypasses setup and produces
+"No saved real machine is configured" on a fresh PC. Deliberate
+`E3_CONFIG_PATH` overrides, including a file named `default.json`, continue to
+select that exact configuration.
+
+Both PR packaging and the final Windows publication build verify that the
+frozen entry point matches committed source and run the real EXE setup check.
+The check never supplies controller details or finishes machine setup; it
+closes the welcome wizard and confirms setup is available on the next launch.
+Startup regression tests separately exercise successful saving and loading.
 
 ## Persistent state
 

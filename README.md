@@ -1,5 +1,12 @@
 # Laser Camera Aligner / E3 Positioning System
 
+## Installing on a new PC
+
+The Windows release opens first-time machine setup when no saved configuration
+exists. Canceling exits without configuring a machine; opening E3 again returns
+to setup. Once setup finishes, later launches use the saved machine settings.
+See [first launch and package checks](docs/UPDATES.md#first-launch-on-a-new-pc).
+
 ## Home laser controls
 
 Existing configured Windows installations receive the guarded jog, Home and probe controls through the regular desktop update channel. See [desktop updates](docs/UPDATES.md#updating-a-configured-home-pc).
