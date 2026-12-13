@@ -1,5 +1,15 @@
 # Architecture
 
+## Packaged first-run configuration
+
+The packaged entry point records a caller-supplied `E3_CONFIG_PATH` before
+resolving its independent state. An automatically selected `default.json` is a
+setup template, so the entry point clears that generated override and invokes
+desktop startup without `--config`. The selected state directory and credential
+lookup order remain intact. Desktop startup can then use a saved
+`network-local.json` or run first-time setup. Explicit configuration paths,
+including a file named `default.json`, remain authoritative.
+
 ## Guarded desktop controls
 
 The desktop sends the manual XY override explicitly for one jog. The Pi validates bounds by default and checks the lift before XY Home. The sequential probe button delegates each step to the existing guarded machine operation.

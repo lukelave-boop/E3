@@ -1,5 +1,24 @@
 # Current repository state
 
+## Packaged first-launch repair
+
+The release entry point now distinguishes an automatic default template from a
+caller-supplied configuration. A fresh PC reaches machine setup, cancellation
+leaves setup available, and a completed setup is loaded on relaunch. Existing
+saved configuration and token selection retain their original behavior.
+
+The focused startup, deployment, state-isolation, first-run and package-gate
+checks passed locally (102 passed, ten Windows-only skips), along with repository
+Ruff, application compilation and diff checks. A regression reproduced the old
+launcher skipping setup before the fix. Explicit configuration tests include a
+caller-selected file named `default.json`.
+
+Windows package validation and publication require exact frozen source/profile
+verification plus an actual EXE launch in a disposable profile: observe setup,
+cancel, verify exit, and observe setup on relaunch. Full compatibility remains a
+separate release gate. This automated GUI check does not complete a real machine
+setup or verify a controller, camera, motion or laser operation.
+
 ## Existing Home PC update candidate
 
 The regular desktop candidate carries the guarded jog, lift-first Home and sequential probe controls. Its source and test changes are isolated from the private Pi setup and calibration. The earlier second-PC package is version 0.8.47 and uses the regular development update manifest. An in-place update on that PC has not yet been verified.

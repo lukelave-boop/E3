@@ -1,5 +1,12 @@
 # Roadmap
 
+## First-launch release coverage
+
+Keep the packaged clean-profile setup/cancel/relaunch check in Windows package
+validation and publication. Setup completion and loading saved configuration
+are covered by startup regression tests; real controller/camera setup remains
+an operator workflow.
+
 ## Guarded Home controls on the desktop update channel
 
 Verify a second-PC upgrade from the original configured installer, including its existing shortcut, settings, controller and camera.

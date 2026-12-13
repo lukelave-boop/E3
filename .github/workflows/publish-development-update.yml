@@ -83,12 +83,27 @@ jobs:
             --installer-version "$installerVersion"
           if ($LASTEXITCODE -ne 0) { throw 'Windows package identity verification failed.' }
           Copy-Item -LiteralPath dist/E3/build-info.json -Destination installer-dist/build-info-windows.json
+      - name: Verify frozen code and isolated native Windows profile
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe packaging/verify_frozen_profile.py `
+            --exe dist/E3/E3.exe --revision "$env:GITHUB_SHA" `
+            --report installer-dist/profile-verification.json
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen code and Windows profile verification failed.' }
+      - name: Verify first launch and cancellation with a fresh Windows profile
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe packaging/verify_first_launch.py `
+            --exe dist/E3/E3.exe --report installer-dist/first-launch-verification.json
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged first-launch verification failed.' }
       - uses: actions/upload-artifact@v7
         with:
           name: e3-windows-update
           path: |
             installer-dist/E3-Setup.exe
             installer-dist/build-info-windows.json
+            installer-dist/profile-verification.json
+            installer-dist/first-launch-verification.json
           if-no-files-found: error
           retention-days: 7
 
@@ -199,7 +214,7 @@ jobs:
             --linux "release/E3-${short_sha}-x86_64.AppImage" \
             --manifest "release/update-manifest-${short_sha}-${publication_id}.json" \
             --title "E3 Development ${{ github.sha }}" \
-            --notes "Automated build from ${{ github.ref_name }} at ${{ github.sha }}." \
+            --notes "[Download the current Windows installer](https://github.com/${GITHUB_REPOSITORY}/releases/download/${E3_RELEASE_TAG}/E3-Setup-${short_sha}.exe). Older assets below are retained for existing updates. Automated build from ${{ github.ref_name }} at ${{ github.sha }}." \
             --recovery-state release/manifest-switch-recovery.json
       - name: Recover interrupted manifest switch
         if: ${{ always() }}

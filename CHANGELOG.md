@@ -1,5 +1,14 @@
 # Changelog
 
+## Packaged first launch
+
+- Open first-time machine setup on a new PC instead of rejecting the bundled
+  default template as an incomplete saved machine.
+- Keep setup available after cancellation and load the saved configuration on
+  later launches. Deliberate configuration overrides retain their behavior.
+- Require the built Windows EXE to open setup, cancel cleanly, and reopen setup
+  in a disposable profile before release publication.
+
 ## Guarded controls for existing Windows installations
 
 The regular desktop includes bounded XY jogging, lift-first Home when Z is unknown, and the sequential position, move and measure probe control.

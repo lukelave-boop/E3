@@ -1,4 +1,4 @@
-"""Verify packaging CI boundaries and dependency trust before executable launch."""
+"""Verify packaging trust, startup checks and publication boundaries."""
 
 from __future__ import annotations
 
@@ -91,6 +91,7 @@ def test_packaging_workflow_builds_without_publishing_or_running_the_installer()
         "-PassThru",
         "steps.package.outputs.installer",
         "steps.package.outputs.metadata",
+        "steps.first_launch.outputs.report",
         "retention-days: 7",
     ):
         assert required in workflow
@@ -101,6 +102,28 @@ def test_packaging_workflow_builds_without_publishing_or_running_the_installer()
         assert r".\packaging\install_inno_setup_ci.ps1" in text
         assert "-InnoCompiler $env:E3_INNO_COMPILER" in text
         assert "choco install innosetup" not in text
+
+
+@pytest.mark.parametrize("workflow_name", ["windows-packaging.yml", "publish-development-update.yml"])
+def test_windows_packages_require_source_and_fresh_profile_checks_before_upload(workflow_name: str) -> None:
+    workflow = (ROOT / ".github/workflows" / workflow_name).read_text()
+    windows = workflow.split("  windows:\n", 1)[1].split("\n  linux:", 1)[0]
+    identity = windows.index("packaging/verify_release_metadata.py")
+    frozen_code = windows.index("packaging/verify_frozen_profile.py")
+    first_launch = windows.index("packaging/verify_first_launch.py")
+    upload = windows.index("- uses: actions/upload-artifact")
+    assert identity < frozen_code < first_launch < upload
+    assert "continue-on-error:" not in windows
+    assert "if ($LASTEXITCODE -ne 0) { throw 'Frozen code and Windows profile verification failed.' }" in windows
+    assert "if ($LASTEXITCODE -ne 0) { throw 'Packaged first-launch verification failed.' }" in windows
+    assert "first-launch-verification.json" in windows
+    if workflow_name == "publish-development-update.yml":
+        assert "--exe dist/E3/E3.exe" in windows
+        assert "installer-dist/profile-verification.json" in windows[upload:]
+        assert "installer-dist/first-launch-verification.json" in windows[upload:]
+    else:
+        assert "--exe (Join-Path $bundle 'E3.exe')" in windows
+        assert "steps.first_launch.outputs.report" in windows[upload:]
 
 
 @pytest.fixture
