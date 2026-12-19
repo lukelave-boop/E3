@@ -2,13 +2,19 @@
 
 ## Raster generation across PCs
 
-Offline tests cover rounding differences between processors using the same
-calibration. Confirm that the same project generates on both Home PCs and
+Offline tests cover the 0.01 mm corner comparison for the same calibration.
+Confirm that the same project generates on both Home PCs and
 that their previews match before running the machine.
 
 ## Windows Home profile import
 
 Implemented long-path handling and a reversible Home setup for existing PCs. Live Home network verification remains outstanding.
+
+## Mixed Raster and Vector imports
+
+The desktop now supports direct file selection and individual part assignment.
+Confirm the native Windows file filter and review a saved mixed-operation
+ornament on both Home PCs.
 
 ## Home onboarding
 

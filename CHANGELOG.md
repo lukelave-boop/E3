@@ -1,8 +1,17 @@
 # Changelog
 
+## Shared calibration corner comparison
+
+- Allow up to 0.01 mm of distance per fitted corner when the calibration record is identical. Generated jobs still use the exact verified travel boundary.
+
 ## Raster generation on a second PC
 
 - Fixed a false surface mismatch when two PCs calculate slightly different last digits from the same honeycomb calibration. Generated jobs retain the exact verified boundary. No Pi update or recalibration is needed for this fix.
+
+## Desktop import and mixed artwork
+
+- Open the supported-file picker directly from Import or Ctrl+I. E3 chooses the importer and reviews the file.
+- Assign Raster or Vector to individual marks and contours with Ctrl+Shift+R. Preview bitmap outlines, trace just the outside of a border, and undo the assignment in one step.
 
 ## Windows Home setup repair
 

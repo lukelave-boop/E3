@@ -17,6 +17,59 @@ The Cuts panel labels its **Layer** and **Operation** selectors. **Add**, **Remo
 output; **Show on canvas** controls workspace visibility. These settings retain
 their existing behavior and do not start a job.
 
+## Import artwork
+
+Choose **File → Import…**, click **Import** on the File toolbar, or press
+**Ctrl+I**. **Ctrl+Shift+I** opens the same file picker. It shows only files
+with supported extensions. E3 picks the importer from the file extension.
+
+| Artwork | Extensions |
+| --- | --- |
+| Raster image | `.png`, `.jpg`, `.jpeg`, `.bmp` |
+| SVG | `.svg` |
+| [LightBurn project](LIGHTBURN_IMPORT.md) | `.lbrn`, `.lbrn2` |
+| [2-D laser G-code](GCODE_IMPORT.md) | `.gc`, `.gcode`, `.nc`, `.tap` |
+
+Select a file, review the contents and warnings, then choose **Import** to
+add it to the current project. Unsupported content blocks import. **Cancel**
+leaves the project unchanged. To open an E3 project (`.e3laser`), choose
+**File → Open project…**.
+
+## Assign Raster and Vector parts
+
+Select the imported artwork. In **Objects** or **Edit**, choose **Raster / Vector
+parts…** or press **Ctrl+Shift+R**. Zoom with the wheel and drag with the middle
+mouse button to pan. Green marks the selection, blue shows Raster and orange
+shows Vector.
+
+**PNG, JPEG and BMP** start as Raster. Choose one image at a time.
+
+1. Click a connected mark, such as an ornament border. Click again to remove
+   it from the selection. Use **Rectangle** or **Lasso** to pick several marks
+   or part of a connected drawing. Lower **White tolerance** to pick pale marks.
+2. Choose **Vector** to trace the edges of the selected marks. The traced pixels
+   are excluded from raster engraving. To change your mind before applying,
+   select those marks and choose **Raster**.
+3. A thick border has an inside and an outside edge. Select **Outside edges
+   only** for one outline around each mark. Select separate hanging-hole marks
+   as well if you want to trace them. **Preview edges** shows the fitted paths.
+   The box or lasso itself creates no path.
+4. Choose **Apply**. The source file stays unchanged. The original image and
+   vector move together. E3 hides the source if no nonwhite marks remain.
+
+**SVG, LightBurn and 2-D laser G-code** expose individual contours in the
+selected objects. Click a contour, Shift-click to toggle more, or drag a box
+around whole contours. To keep the hole in a letter like O, assign its outer
+and inner contours to Raster together. Open strokes require Vector. Use
+**Closed only** to filter a selection before choosing Raster. Gray contours
+stay on their existing layers. **Keep original** removes a pending assignment.
+
+Use **Reset** to clear draft choices or **Cancel** to leave the project alone.
+After **Apply**, review each new layer in **Cuts**. New layers start with
+output off and power at 0%. Existing layers keep their settings. Check the
+generated preview, including holes and separate operations. **Ctrl+Z** undoes
+the whole assignment.
+
 ## Image editing
 
 Open the engraving editor from the selected image's controls. Its workflow groups

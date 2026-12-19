@@ -101,11 +101,6 @@ def test_desktop_gcode_import_is_one_undoable_output_disabled_operation(
         """,
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *_args, **_kwargs: None)
     harness = _harness()
     events: list[str] = []
@@ -149,7 +144,7 @@ def test_desktop_gcode_import_is_one_undoable_output_disabled_operation(
     initial_layer_ids = [layer.id for layer in harness.document.layers]
     initial_active_layer_id = harness.active_layer_id
 
-    E3MainWindow.import_gcode(harness)
+    E3MainWindow.import_gcode(harness, str(filename))
 
     assert events == ["scan", "review", "load"]
     assert harness.errors == []
@@ -189,11 +184,6 @@ def test_desktop_gcode_blocker_never_reaches_strict_import_and_changes_nothing(
 ) -> None:
     filename = tmp_path / "unsafe.gc"
     filename.write_text("G21 G90\nG92 X0\n", encoding="utf-8")
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def review(manifest, _parent) -> bool:
@@ -210,7 +200,7 @@ def test_desktop_gcode_blocker_never_reaches_strict_import_and_changes_nothing(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_gcode(harness)
+    E3MainWindow.import_gcode(harness, str(filename))
 
     assert len(reviewed) == 1
     assert not reviewed[0].ready_for_parse
@@ -230,11 +220,6 @@ def test_desktop_gcode_review_cancel_preserves_complete_authoring_state(
         "G21 G90 M4\nG1 F900 S200 X5 Y0\nM5\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def cancel_review(manifest, _parent) -> bool:
@@ -249,7 +234,7 @@ def test_desktop_gcode_review_cancel_preserves_complete_authoring_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_gcode(harness)
+    E3MainWindow.import_gcode(harness, str(filename))
 
     assert len(reviewed) == 1
     assert reviewed[0].ready_for_parse
@@ -268,11 +253,6 @@ def test_desktop_gcode_source_changed_after_approval_preserves_all_state(
     changed = "G21 G90 M4\nG1 F900 S200 X20 Y0\nM5\n"
     assert len(original.encode("utf-8")) == len(changed.encode("utf-8"))
     filename.write_text(original, encoding="utf-8")
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
 
     def replace_source_after_approval(manifest, _parent) -> bool:
         assert manifest.ready_for_parse
@@ -288,7 +268,7 @@ def test_desktop_gcode_source_changed_after_approval_preserves_all_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_gcode(harness)
+    E3MainWindow.import_gcode(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert harness.notices == []
@@ -307,11 +287,6 @@ def test_desktop_gcode_strict_import_remains_authoritative_after_approval(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
-    monkeypatch.setattr(
         main_window_module,
         "review_import_manifest",
         lambda manifest, _parent: manifest.ready_for_parse,
@@ -319,7 +294,7 @@ def test_desktop_gcode_strict_import_remains_authoritative_after_approval(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_gcode(harness)
+    E3MainWindow.import_gcode(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert len(harness.errors) == 1

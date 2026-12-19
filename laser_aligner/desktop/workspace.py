@@ -35,6 +35,39 @@ from .theme import DEFAULT_CAMERA_OVERLAY_OPACITY, DRAFTING_COLORS
 QtCore, QtGui, QtWidgets = require_qt()
 
 
+def native_painter_path(geometry: NativePathGeometry, width: float, height: float) -> QtGui.QPainterPath:
+    """Map local native artwork into the canvas coordinate system."""
+    path = QtGui.QPainterPath()
+    path.setFillRule(
+        QtCore.Qt.FillRule.OddEvenFill
+        if geometry.fill_rule is PathFillRule.EVENODD
+        else QtCore.Qt.FillRule.WindingFill
+    )
+    for subpath in geometry.subpaths:
+        path.moveTo(
+            subpath.start[0] * width,
+            -subpath.start[1] * height,
+        )
+        for segment in subpath.segments:
+            if isinstance(segment, PathLineSegment):
+                path.lineTo(
+                    segment.to[0] * width,
+                    -segment.to[1] * height,
+                )
+            elif isinstance(segment, PathCubicSegment):
+                path.cubicTo(
+                    segment.control_1[0] * width,
+                    -segment.control_1[1] * height,
+                    segment.control_2[0] * width,
+                    -segment.control_2[1] * height,
+                    segment.to[0] * width,
+                    -segment.to[1] * height,
+                )
+        if subpath.closed:
+            path.closeSubpath()
+    return path
+
+
 def _snap_rotation(rotation: float, modifiers: QtCore.Qt.KeyboardModifier) -> float:
     if modifiers & QtCore.Qt.KeyboardModifier.ControlModifier:
         step = 90.0
@@ -600,36 +633,9 @@ class ObjectGraphicsItem(QtWidgets.QGraphicsPathItem):
             path.moveTo(start)
             path.lineTo(end)
         elif kind in {ObjectKind.PATH, ObjectKind.POLYGON}:
-            width = object_transform.width_mm
-            height = object_transform.height_mm
-            geometry = scene_object.path_geometry()
-            path.setFillRule(
-                QtCore.Qt.FillRule.OddEvenFill
-                if geometry.fill_rule is PathFillRule.EVENODD
-                else QtCore.Qt.FillRule.WindingFill
+            return native_painter_path(
+                scene_object.path_geometry(), object_transform.width_mm, object_transform.height_mm,
             )
-            for subpath in geometry.subpaths:
-                path.moveTo(
-                    subpath.start[0] * width,
-                    -subpath.start[1] * height,
-                )
-                for segment in subpath.segments:
-                    if isinstance(segment, PathLineSegment):
-                        path.lineTo(
-                            segment.to[0] * width,
-                            -segment.to[1] * height,
-                        )
-                    elif isinstance(segment, PathCubicSegment):
-                        path.cubicTo(
-                            segment.control_1[0] * width,
-                            -segment.control_1[1] * height,
-                            segment.control_2[0] * width,
-                            -segment.control_2[1] * height,
-                            segment.to[0] * width,
-                            -segment.to[1] * height,
-                        )
-                if subpath.closed:
-                    path.closeSubpath()
         elif kind == ObjectKind.TEXT:
             font = QtGui.QFont(str(scene_object.geometry.get("font_family", "Sans Serif")))
             font.setPointSizeF(max(1.0, object_transform.height_mm * 2.2))

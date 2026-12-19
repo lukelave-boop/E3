@@ -182,9 +182,9 @@ Existing prepared or running programs keep their original motion.
 
 ## Raster surface and verified travel
 
-PCs using the same honeycomb calibration can generate raster jobs even when
-processor rounding affects the last digits of the fitted corners. The job
-keeps the exact verified boundary. If E3 still reports a surface mismatch,
+When two PCs use identical honeycomb calibration records, the planner allows
+up to 0.01 mm of difference per fitted corner. The job keeps the exact
+verified boundary. If E3 still reports a surface mismatch,
 check the active machine and **Help > Pi calibration** before proceeding.
 
 An explicitly confirmed calibrated surface can now be recorded as a separate
@@ -892,13 +892,16 @@ Native desktop workflow:
   output-disabled speed/power layers, vector outline text, and automatically
   bridged stencil-safe text objects, with
   numeric width/height and corner-radius editing for rectangles
-- Shared pre-import review for SVG, raster images, LightBurn, and foreign G-code
-  manifests, reached through one **File > Import** submenu. Blocked scans
+- **File > Import…** and **Ctrl+I** open one file picker filtered to supported
+  SVG, bitmap, LightBurn and laser G-code files. E3 reviews the selected file
+  with the matching importer. Blocked scans
   disable Import, valid or warning-only scans require explicit approval, and
   Cancel leaves project, history, selection, active layer, and authoring state
   intact. The review caps each rendered list at 200 with exact omitted counts,
   and its SHA-256 approval is rejected if source bytes change before strict
   import
+- **Objects > Raster / Vector parts…** assigns individual marks or contours
+  within imported artwork. [See how to separate engraving from outlines](docs/DESKTOP_UI.md#assign-raster-and-vector-parts).
 - A dedicated **Trace image to vectors…** action for exactly one selected raster
   image. Its modal review first shows the decoded original, foreground mask, and
   a bounded **Quick preview** contour overlay, then replaces that display with
@@ -1008,7 +1011,15 @@ program subset, layer reconstruction, and review boundary.
 See [Power Correction](docs/POWER_CORRECTION.md) for its mapping, motion model,
 overscan interaction, limitations, and tuning guidance.
 
-To convert imported single-color artwork, select exactly one image in the
+To engrave lettering and trace an ornament border, select the import and press
+**Ctrl+Shift+R**. In a bitmap, click the border and choose **Vector**. The
+lettering stays raster. Check **Outside edges only** for one path around a thick
+border and **Preview edges** to inspect it. In vector artwork, drag around the
+lettering and choose **Raster**, then select the border and choose **Vector**.
+Click **Apply** and review the layers in **Cuts**. New part layers have output
+disabled and power set to 0%. Undo reverses the assignment in one step.
+
+To convert an entire single-color image, select exactly one image in the
 **Objects** panel and choose **Trace image to vectors…**. Adjust the physical
 minimum-feature area, smoothing, and **Native fitting tolerance** while
 reviewing the original, mask, and overlaid contours. **Quick preview** appears

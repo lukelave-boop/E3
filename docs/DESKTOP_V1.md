@@ -20,7 +20,8 @@ traced to vectors. See [arc fitting](OBJECT_TRACE.md#fit-an-arc-on-an-existing-v
 The current desktop clarity pass supersedes the historical icon-only rail below:
 drawing tools and Capture / Generate / Preview show names, the Cuts editor labels
 its selectors and distinguishes job inclusion from canvas visibility, and dropdowns
-and number steppers have visible indicators. See [current UI guide](DESKTOP_UI.md).
+and number steppers have visible indicators. **File → Import…** now opens the
+[file picker](DESKTOP_UI.md#import-artwork) directly.
 
 ## Align with object transparency
 
