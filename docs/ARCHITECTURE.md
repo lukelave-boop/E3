@@ -293,6 +293,13 @@ safety validation; generated motion, power, calibration and settings are unchang
 
 ## Raster engraving and carriage domains
 
+During desktop generation, the same four recorded observations can yield
+slightly different fitted corners across CPU math libraries. The planner
+uses the exact saved beam polygon when the frame digest matches and each
+corresponding corner is within 1e-12 mm of its saved position. The ordinary
+verification and spot offset checks still apply. Serialized boundaries and
+Pi validation retain exact comparisons.
+
 An optional `VerifiedSurfaceTravel` adds the exact calibrated surface, translated
 by the recorded beam-to-carriage offset, to the independently verified rectangle.
 Schema 2 binds the surface and envelope digests; schema 1 bytes remain unchanged.

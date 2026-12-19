@@ -120,6 +120,7 @@ _NATIVE_PATH_TOPOLOGY_MAX_TESTS = _MAX_SCANLINE_EDGE_TESTS
 _NATIVE_PATH_TOPOLOGY_NUMERIC_MARGIN_FLOOR_MM = 1e-9
 _NATIVE_PATH_TOPOLOGY_NUMERIC_MARGIN_RELATIVE = 1e-12
 _NORMALIZED_GEOMETRY_STAGE_VERSION = 3
+_SURFACE_FIT_ROUNDOFF_MM = 1e-12
 
 
 class ToolpathGenerationCancelled(RuntimeError):
@@ -3000,13 +3001,20 @@ def _generate_project_gcode(
     if expanded_raster_travel and raster_travel_envelope.surface is not None:
         if coordinate_frame is None:
             raise SafetyError("Verified surface travel requires the matching calibrated coordinate frame")
-        # Use the same canonical arithmetic as the physical confirmation record;
-        # matrix placement can differ in the last floating-point bit.
+        surface = raster_travel_envelope.surface
         engraving_surface = normalize_convex_polygon(
             coordinate_frame.corners_machine_mm,
             label="calibrated engraving surface",
         )
-        raster_travel_envelope.surface.require_match(
+        # SVD can fit identical support observations a few floating-point bits
+        # apart on different CPUs. Only reconcile a fit from the same evidence.
+        # Keep the exact confirmed polygon for validation and the Pi directive.
+        if coordinate_frame.provenance_digest == surface.coordinate_frame_digest and all(
+            math.dist(fitted, saved) <= _SURFACE_FIT_ROUNDOFF_MM
+            for fitted, saved in zip(engraving_surface, surface.beam_polygon_mm, strict=True)
+        ):
+            engraving_surface = surface.beam_polygon_mm
+        surface.require_match(
             engraving_surface,
             (laser.spot_offset_x_mm, laser.spot_offset_y_mm),
             coordinate_frame_digest=coordinate_frame.provenance_digest,
