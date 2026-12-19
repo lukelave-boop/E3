@@ -83,3 +83,66 @@ def test_home_rollback(fresh, monkeypatch):
     monkeypatch.setattr(home, "atomic_write_bytes_if_absent", fail_last)
     assert home.auto_setup() is None
     assert not any(p.is_file() for p in root.rglob("*"))
+
+
+def test_direct_retry_keeps_validation_and_existing_state(fresh, monkeypatch):
+    root, profile = fresh
+    monkeypatch.setattr(home, "discover", lambda: pytest.fail("direct retry used UDP"))
+    monkeypatch.setattr(home, "fetch", lambda ip: pytest.fail("unexpected fetch"))
+    for address in ("localhost", "127.0.0.1", "203.0.113.4", "::1"):
+        assert home.try_home(address)[0] is None
+    monkeypatch.setattr(home, "fetch", lambda ip: profile)
+    assert home.try_home("10.0.0.41")[0] is None
+    assert not root.exists()
+    assert home.try_home(IP) == (root / "config/network-local.json", "")
+    monkeypatch.setattr(home, "fetch", lambda ip: pytest.fail("replaced saved state"))
+    assert home.try_home(IP) == (None, "")
+
+
+def test_discovery_uses_other_adapters_after_send_error(monkeypatch):
+    sent = []
+
+    class Adapter:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def setsockopt(self, *args):
+            pass
+
+        def settimeout(self, seconds):
+            pass
+
+        def sendto(self, data, destination):
+            sent.append(destination)
+            if len(sent) == 1:
+                raise OSError
+            self.reply = b"E3HOME1!" + data[8:]
+
+        def recvfrom(self, size):
+            return self.reply, (IP, home.PORT)
+
+    monkeypatch.setattr(home.socket, "socket", lambda *args: Adapter())
+    assert home.discover(("255.255.255.255", "10.0.0.255")) == IP
+    assert sent == [("255.255.255.255", home.PORT), ("10.0.0.255", home.PORT)]
+
+
+def test_welcome_retry_loads_home_without_manual_setup(fresh, monkeypatch):
+    pytest.importorskip("PySide6")
+    from laser_aligner.desktop import first_run as ui
+
+    app = ui.QtWidgets.QApplication.instance() or ui.QtWidgets.QApplication([])
+    monkeypatch.setattr(home, "discover", lambda *args: None)
+    monkeypatch.setattr(ui, "_home_broadcasts", lambda: ["10.0.0.255"])
+
+    def submit(wizard):
+        wizard.welcome.findChild(ui.QtWidgets.QLineEdit).setText(IP)
+        wizard.welcome.findChild(ui.QtWidgets.QPushButton).click()
+        return wizard.result()
+
+    monkeypatch.setattr(ui.FirstRunWizard, "exec", submit)
+    result = ui.run_first_run_setup(home.Path("config/default.json"))
+    assert result == ui.FirstRunResult(fresh[0] / "config/network-local.json", False)
+    assert app is not None

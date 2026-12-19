@@ -1,5 +1,7 @@
 # Laser Camera Aligner / E3 Positioning System
 
+On first launch E3 searches private LAN adapters for Home. If the welcome screen appears, enter the Pi’s LAN IPv4 address and choose **Load Home from Pi** before creating a machine.
+
 ## Shared calibration on a Home Pi
 
 The [one-time owner setup](docs/HOME_SETUP.md) lets new PCs import the

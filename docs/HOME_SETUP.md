@@ -1,5 +1,7 @@
 # E3 Home calibration
 
+If discovery fails on a new PC, enter the Pi’s private IPv4 address on the welcome page and click **Load Home from Pi**. Leave it blank to retry discovery. This option is only available with empty machine settings. Verify alignment before use.
+
 The owner installs the Home service once. The Pi stores the shared camera
 settings and calibration. The hardware service still owns live Z, probe
 calibration, machine sessions, motion and laser controls. The Home service

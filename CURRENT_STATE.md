@@ -1,5 +1,9 @@
 # Current repository state
 
+## First-run Home discovery
+
+The Windows wizard retries discovery across private IPv4 interfaces and accepts a direct LAN address. Eleven focused tests passed locally including offscreen Qt with simulated responses. Ruff and compilation passed. Windows CI and a live second-PC import still need verification. No physical operation tested.
+
 ## Pi calibration synchronization candidate
 
 An opt-in Home node stores versioned optical profiles. A Windows owner helper

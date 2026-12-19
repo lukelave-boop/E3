@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import socket
 from dataclasses import dataclass
 from pathlib import Path
@@ -566,6 +567,59 @@ class FirstRunWizard(QtWidgets.QWizard):
         super().accept()
 
 
+def _home_broadcasts():
+    # Windows can route the limited broadcast through just one adapter.
+    from ..home_setup import NETWORKS
+
+    try:
+        from PySide6.QtNetwork import QNetworkInterface
+
+        targets = set()
+        for interface in QNetworkInterface.allInterfaces():
+            if not interface.flags() & QNetworkInterface.InterfaceFlag.IsUp:
+                continue
+            for entry in interface.addressEntries():
+                address = entry.ip().toIPv4Address()
+                prefix = entry.prefixLength()
+                if address and 0 < prefix < 31:
+                    network = ipaddress.IPv4Network((address, prefix), strict=False)
+                    if any(network.subnet_of(private) for private in NETWORKS):
+                        targets.add(str(network.broadcast_address))
+        return sorted(targets)
+    except (ImportError, OSError, RuntimeError):
+        return []
+
+
+def _offer_home_retry(wizard, message):
+    from ..home_setup import try_home
+
+    page = wizard.welcome
+    status = QtWidgets.QLabel(message)
+    status.setWordWrap(True)
+    address = QtWidgets.QLineEdit()
+    address.setPlaceholderText("Pi IPv4 address (leave blank to search again)")
+    button = QtWidgets.QPushButton("Load Home from Pi")
+    button.setAutoDefault(False)
+    row = QtWidgets.QHBoxLayout()
+    row.addWidget(address)
+    row.addWidget(button)
+    page.layout().insertWidget(1, status)
+    page.layout().insertLayout(2, row)
+
+    def retry():
+        status.setText("Checking the Home Pi...")
+        status.repaint()
+        home, error = try_home(address.text().strip(), broadcasts=_home_broadcasts())
+        if home is None:
+            status.setText(error or "Local settings changed. Close and reopen E3.")
+            return
+        wizard.saved_config = home
+        wizard.home_imported = True
+        wizard.done(QtWidgets.QDialog.DialogCode.Accepted)
+
+    button.clicked.connect(retry)
+
+
 def run_first_run_setup(
     template_config: Path | None = None,
     parent: QtWidgets.QWidget | None = None,
@@ -575,13 +629,16 @@ def run_first_run_setup(
         if template_config is not None
         else _default_template_config()
     )
+    message = ""
     if template_config is not None and template.name == "default.json" and parent is None:
-        from ..home_setup import auto_setup
+        from ..home_setup import try_home
 
-        home = auto_setup()
+        home, message = try_home(broadcasts=_home_broadcasts())
         if home is not None:
             return FirstRunResult(home, False)
     wizard = FirstRunWizard(template, parent)
+    if message:
+        _offer_home_retry(wizard, message)
     try:
         if wizard.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return None
@@ -589,7 +646,7 @@ def run_first_run_setup(
             return None
         return FirstRunResult(
             wizard.saved_config,
-            wizard.open_machine_setup,
+            False if getattr(wizard, "home_imported", False) else wizard.open_machine_setup,
         )
     finally:
         wizard.deleteLater()
