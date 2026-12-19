@@ -1,5 +1,9 @@
 # Changelog
 
+## Home discovery repair
+
+- Search private LAN interfaces and support verified direct Home import on the welcome page. Keep existing machines intact.
+
 ## Shared Home calibration
 
 - Added a LAN-only Pi calibration service with automatic onboarding, revision

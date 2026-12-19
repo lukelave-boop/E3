@@ -1,5 +1,9 @@
 # Roadmap
 
+## Home onboarding
+
+Implemented adapter-aware first-run discovery and a direct Pi fallback. Verify across Windows Wi-Fi and Ethernet clients.
+
 ## Home calibration rollout
 
 Verify owner migration and fresh and configured Windows launches on the

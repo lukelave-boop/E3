@@ -43,14 +43,18 @@ CALIBRATION = {
 }
 
 
-def discover():
+def discover(targets=("255.255.255.255",)):
     nonce = secrets.token_bytes(16)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
         deadline = time.monotonic() + 1.5
         for _ in range(2):
-            sock.sendto(b"E3HOME1?" + nonce, ("255.255.255.255", PORT))
+            for target in targets:
+                try:
+                    sock.sendto(b"E3HOME1?" + nonce, (target, PORT))
+                except OSError:
+                    continue  # One unavailable adapter must not block the others.
             until = min(deadline, time.monotonic() + 0.7)
             while time.monotonic() < until:
                 sock.settimeout(max(0.001, until - time.monotonic()))
@@ -177,7 +181,8 @@ def install(root: Path, ip: str, profile: dict) -> Path:
     return config
 
 
-def auto_setup() -> Path | None:
+def try_home(address="", *, broadcasts=()) -> tuple[Path | None, str]:
+    """Only offer retries on a clean first launch. Never expose profile contents."""
     root = user_state_root()
     if (
         user_config_path() != root / "config/network-local.json"
@@ -192,12 +197,25 @@ def auto_setup() -> Path | None:
             )
         )
     ):
-        return None
+        return None, ""
+    failure = "Home Pi discovery failed. Check your LAN connection or enter the Pi address."
     try:
-        ip = discover()
-        if ip:
-            return install(root, ip, fetch(ip))
+        if address:
+            failure = "Enter the Pi's private IPv4 address."
+            ip = str(ipaddress.IPv4Address(address))
+            if not any(ipaddress.IPv4Address(ip) in net for net in NETWORKS):
+                return None, failure
+        else:
+            ip = discover(("255.255.255.255", *broadcasts)) if broadcasts else discover()
+            if not ip:
+                return None, "No Home Pi answered discovery. Enter its LAN address or retry."
+        failure = "Could not retrieve a verified Home profile. Check the Pi address and Home service."
+        profile = fetch(ip)
+        failure = "E3 received the Home profile but could not validate or save it. Check calibration and local files."
+        return install(root, ip, profile), ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        # No verified profile available. Retain the normal manual wizard.
-        return None
-    return None
+        return None, failure
+
+
+def auto_setup() -> Path | None:
+    return try_home()[0]

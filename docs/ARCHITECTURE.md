@@ -1,5 +1,9 @@
 # Architecture
 
+## First-run discovery
+
+Qt supplies private IPv4 subnet broadcasts alongside the limited broadcast. Direct address retries use the same pinned transport, profile checks and empty-state guard as automatic setup.
+
 ## Home calibration lifecycle
 
 The separate Home node owns a private SQLite revision log. Initial enrollment
