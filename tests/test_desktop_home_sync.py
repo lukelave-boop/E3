@@ -222,7 +222,11 @@ def test_cold_import_and_manual_setup_use_actual_profile_before_runtime(tmp_path
     profile = dict(make_profile(tmp_path / "author"), revision=1)
     monkeypatch.setattr(home_setup, "fetch", lambda host: profile)
 
-    def discover():
+    monkeypatch.setattr("laser_aligner.desktop.first_run._home_broadcasts", lambda: ["10.0.0.255"])
+    monkeypatch.setattr(QtWidgets.QWizard, "exec", lambda self: pytest.fail("unexpected setup wizard"))
+
+    def discover(targets):
+        assert targets == ("255.255.255.255", "10.0.0.255")
         assert not existing
         return IP
 
