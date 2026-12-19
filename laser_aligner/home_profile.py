@@ -24,7 +24,7 @@ from .home_setup import CALIBRATION, LIMIT, NETWORKS
 from .machine.network_transport import parse_bridge_uri
 from .machine.profiles import MachineRegistry
 from .state_scope import _checked_path
-from .storage import strict_json_loads
+from .storage import io_path, strict_json_loads
 
 _BINDING = re.compile(r"camera_endpoint_bindings/[a-f0-9]{64}\.json")
 _INVALID = (KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError, LaserAlignerError)
@@ -65,7 +65,7 @@ def read_calibration(directory: Path) -> dict:
     result = {}
     remaining = LIMIT
     for name in sorted(names):
-        path = _checked_path(directory / name)
+        path = _checked_path(io_path(directory / name))
         if path.exists():
             encoded = base64.b64encode(_read(path, remaining)).decode("ascii")
             remaining -= len(encoded)
@@ -176,7 +176,8 @@ def validate_profile(profile: dict, ip: str) -> None:
             raise ValueError("Home configuration needs a portable data directory")
         with tempfile.TemporaryDirectory() as staging:
             temp = Path(staging)
-            source = temp / "network-local.json"
+            source = temp / "config/network-local.json"
+            source.parent.mkdir()
             source.write_text(json.dumps(config), encoding="utf-8")
             settings = load_settings(source)
             registry = MachineRegistry(temp / "machines.json")
@@ -242,7 +243,8 @@ def export_profile(root: Path, ip: str) -> dict:
     # MachineRegistry may migrate a legacy/deprecated entry when it loads.
     # Run even those migrations only on a disposable copy.
     with tempfile.TemporaryDirectory() as staging:
-        candidate = Path(staging) / source.name
+        candidate = Path(staging) / "config" / source.name
+        candidate.parent.mkdir()
         candidate.write_text(json.dumps(config), encoding="utf-8")
         settings = load_settings(candidate)
         path = Path(staging) / "machines.json"

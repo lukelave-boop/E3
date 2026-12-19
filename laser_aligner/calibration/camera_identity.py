@@ -6,7 +6,7 @@ import hmac
 import json
 from pathlib import Path
 
-from ..storage import atomic_write_bytes_if_absent, strict_json_loads
+from ..storage import atomic_write_bytes_if_absent, io_path, strict_json_loads
 
 
 def remote_camera_identity(device: str, token: str) -> str | None:
@@ -25,14 +25,16 @@ class CameraEndpointBindings:
     def _path(self, mapping_digest: str) -> Path:
         if len(mapping_digest) != 64 or any(c not in "0123456789abcdef" for c in mapping_digest):
             raise ValueError("Invalid calibration mapping digest")
-        return self.root / (mapping_digest + ".json")
+        return io_path(self.root / (mapping_digest + ".json"))
 
     def identity_matches(self, mapping_digest: str, identity: str | None) -> bool:
         path = self._path(mapping_digest)
         try:
-            if not path.exists():
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
                 return True
-            if path.stat().st_size > 1024:
+            if size > 1024:
                 return False
             record = strict_json_loads(path.read_text(encoding="utf-8"))
             return (

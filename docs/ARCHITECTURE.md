@@ -1,5 +1,9 @@
 # Architecture
 
+## Home profile storage
+
+Profile validation stages config and data under a single temporary root. Extended Windows paths are used only for file operations. The optical identity and wire format remain unchanged. A user can opt in to a separate pi-home directory inside the installed version. The next launch selects that directory before loading credentials. Both configurations migrate with the installed version and the operator can switch back.
+
 ## First-run discovery
 
 Qt supplies private IPv4 subnet broadcasts alongside the limited broadcast. Direct address retries use the same pinned transport, profile checks and empty-state guard as automatic setup.

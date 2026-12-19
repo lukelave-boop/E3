@@ -1,5 +1,9 @@
 # Current repository state
 
+## Home profile installation on Windows
+
+Home imports use private staging and Windows extended paths for long camera identity files. Existing unlinked installations can select a separate Home setup on restart. Empty installed directories can recover without replacing saved data. Local focused tests passed (121 passed, one Windows-only skip), including offscreen Qt, scoped updates, sync, credential and identity checks, and rollback. Changed-file Ruff and compilation passed. Windows packaging and live household import require separate verification. No hardware tests performed.
+
 ## First-run Home discovery
 
 The Windows wizard retries discovery across private IPv4 interfaces and accepts a direct LAN address. Eleven focused tests passed locally including offscreen Qt with simulated responses. Ruff and compilation passed. Windows CI and a live second-PC import still need verification. No physical operation tested.

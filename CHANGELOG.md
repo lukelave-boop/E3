@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows Home setup repair
+
+- Keep profile checks inside a private temporary directory and support long camera binding paths during installation, synchronization, and upgrades.
+- Report storage errors separately from validation failures. Recover empty version folders and keep conflicting calibration files intact.
+- Let configured PCs load Home for the next session without deleting the current setup.
+
 ## Home discovery repair
 
 - Search private LAN interfaces and support verified direct Home import on the welcome page. Keep existing machines intact.

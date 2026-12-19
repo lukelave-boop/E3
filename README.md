@@ -1,5 +1,7 @@
 # Laser Camera Aligner / E3 Positioning System
 
+On an existing PC with an unlinked machine, choose **Help → Load Home from Pi**, confirm, and restart E3. The original machine and its settings stay separate. Choose **Help → Return to previous setup** and restart to switch back. Verify camera alignment before use.
+
 On first launch E3 searches private LAN adapters for Home. If the welcome screen appears, enter the Pi’s LAN IPv4 address and choose **Load Home from Pi** before creating a machine.
 
 ## Shared calibration on a Home Pi

@@ -146,3 +146,53 @@ def test_welcome_retry_loads_home_without_manual_setup(fresh, monkeypatch):
     result = ui.run_first_run_setup(home.Path("config/default.json"))
     assert result == ui.FirstRunResult(fresh[0] / "config/network-local.json", False)
     assert app is not None
+
+
+def test_no_private_data_in_home_save_error(fresh, monkeypatch):
+    root, profile = fresh
+
+    def fail(path, content):
+        raise PermissionError(13, profile["token"], str(root))
+
+    monkeypatch.setattr(home, "atomic_write_bytes_if_absent", fail)
+    result, message = home.try_home()
+    assert result is None and "13" in message
+    assert str(root) not in message and profile["token"] not in message
+
+
+def test_installed_home_switch_separate_across_update_then_return(tmp_path, fresh, monkeypatch):
+    from types import SimpleNamespace
+
+    from laser_aligner import deployment, state_scope
+
+    _, profile = fresh
+    seed = tmp_path / "source"
+    monkeypatch.setattr(state_scope, "platform_user_data_dir", lambda: seed)
+    monkeypatch.setattr(state_scope, "legacy_user_data_dir", lambda: tmp_path / "legacy")
+    monkeypatch.setattr(state_scope, "_runtime_publication", None)
+    monkeypatch.setattr(state_scope.sys, "frozen", True, raising=False)
+    for key in ("E3_USER_STATE_DIR", "E3_CONFIG_PATH", "E3_STATE_ISOLATED", "E3_DEV_TEST"):
+        monkeypatch.setenv(key, "")
+
+    def launch(version):
+        for key in ("E3_USER_STATE_DIR", "E3_CONFIG_PATH", "E3_STATE_ISOLATED"):
+            monkeypatch.delenv(key, raising=False)
+        build = SimpleNamespace(version=version, revision="a" * 40)
+        monkeypatch.setattr(deployment, "load_build_info", lambda: build)
+        state_scope.prepare_runtime_state()
+        state_scope.record_runtime_startup()
+        return deployment.user_state_root()
+
+    root = launch("0.8.1")
+    original = (root / "data/machines.json").read_bytes()
+    profile["registry"]["machines"][0]["name"] = "Pi setup"
+    assert "Restart" in home.switch_home()
+    assert deployment.user_state_root() == root
+    assert (root / "data/machines.json").read_bytes() == original
+    assert launch("0.8.1") == root / state_scope.HOME_FOLDER
+    upgraded = launch("0.8.2")
+    assert upgraded.name == state_scope.HOME_FOLDER and upgraded.parent != root
+    assert json.loads((upgraded / "data/machines.json").read_bytes())["machines"][0]["name"] == "Pi setup"
+    assert "Restart" in home.switch_home()
+    assert launch("0.8.2") == upgraded.parent
+    assert (upgraded.parent / "data/machines.json").read_bytes() == original

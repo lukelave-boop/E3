@@ -1,6 +1,8 @@
 # E3 Home calibration
 
-If discovery fails on a new PC, enter the Pi’s private IPv4 address on the welcome page and click **Load Home from Pi**. Leave it blank to retry discovery. This option is only available with empty machine settings. Verify alignment before use.
+If discovery fails on a new PC, enter the Pi’s private IPv4 address on the welcome page and click **Load Home from Pi**. Leave it blank to retry discovery. On an empty installation E3 attempts discovery and import before showing the welcome page.
+
+On an existing PC with an unlinked machine, choose **Help → Load Home from Pi**, confirm, and restart E3. The original machine and its settings stay separate. Choose **Help → Return to previous setup** and restart to switch back. Verify camera alignment before use.
 
 The owner installs the Home service once. The Pi stores the shared camera
 settings and calibration. The hardware service still owns live Z, probe

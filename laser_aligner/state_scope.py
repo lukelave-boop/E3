@@ -21,12 +21,15 @@ from typing import Any
 
 from .storage import (
     atomic_write_json,
+    io_path,
     legacy_user_data_dir,
     platform_user_data_dir,
     strict_json_loads,
 )
 
 SCOPE_MANIFEST = "state-scope.json"
+HOME_FOLDER = "pi-home"
+HOME_SELECTION = "pi-home-selected.json"
 _EXCLUDED_ROOT_NAMES = frozenset({"state-scopes", "updates"})
 _runtime_publication: tuple[Path, Path, str, str] | None = None
 
@@ -54,6 +57,7 @@ def _checked_path(path: Path) -> Path:
 def _snapshot_tree(source: Path, *, root: bool = False) -> dict[str, str]:
     """Detect changed, added and removed files across the snapshot transaction."""
 
+    source = io_path(source)
     _regular_tree(source)
     output: dict[str, str] = {}
     if not source.exists():
@@ -83,26 +87,28 @@ def _snapshot_tree(source: Path, *, root: bool = False) -> dict[str, str]:
 
 
 def _copy_tree(source: Path, destination: Path, *, root: bool = False) -> None:
-    _regular_tree(source)
-    if not source.exists():
+    # SQLite needs a logical file URI, never a Windows extended path URI.
+    src, dst = io_path(source), io_path(destination)
+    _regular_tree(src)
+    if not src.exists():
         return
-    if source.is_dir():
-        destination.mkdir(parents=True, exist_ok=True)
-        for child in source.iterdir():
+    if src.is_dir():
+        dst.mkdir(parents=True, exist_ok=True)
+        for child in src.iterdir():
             if root and child.name in _EXCLUDED_ROOT_NAMES:
                 continue
             # SQLite's consistent backup includes committed WAL content.
             if child.name.endswith((".sqlite-wal", ".sqlite-shm")):
                 continue
-            _copy_tree(child, destination / child.name)
-    elif source.is_file():
-        destination.parent.mkdir(parents=True, exist_ok=True)
+            _copy_tree(source / child.name, destination / child.name)
+    elif src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
         if source.suffix == ".sqlite":
             with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as old:
                 with closing(sqlite3.connect(destination)) as new:
                     old.backup(new)
         else:
-            shutil.copy2(source, destination)
+            shutil.copy2(src, dst)
     else:
         raise StateScopeError(f"State import requires ordinary files: {source}")
 
@@ -201,6 +207,11 @@ def prepare_state_scope(
                 (path, path.relative_to(source))
                 for path in source_configs.rglob("*.json")
             )
+        # Home selected from an existing installation stays independent of
+        # the original machine. Rebase both copies when advancing a version.
+        separate = source / HOME_FOLDER / "config/network-local.json"
+        if separate.is_file():
+            configs[separate] = separate.relative_to(source)
         if original_config.is_file():
             configs[original_config] = config_relative
         data_sources: dict[Path, Path] = {}
@@ -263,7 +274,7 @@ def prepare_state_scope(
         raise StateScopeError(f"Could not prepare independent E3 state: {exc}") from exc
     finally:
         if temporary.exists():
-            shutil.rmtree(temporary)
+            shutil.rmtree(io_path(temporary, tree=True))
 
 
 def prepare_runtime_state(explicit_config: Path | None = None) -> None:
@@ -302,6 +313,12 @@ def prepare_runtime_state(explicit_config: Path | None = None) -> None:
     publication = None
     if category == "installed":
         publication = (root.parent / "last-successful.json", root, build.version, build.revision)
+    if publication is not None and root.is_dir() and not (root / SCOPE_MANIFEST).exists():
+        # Only undo a completely empty, interrupted directory creation. Never
+        # remove a file, adopt an unknown config or discard operator data.
+        empty = _checked_path(root)
+        if not any(empty.iterdir()):
+            empty.rmdir()
     snapshot_source = seed
     if publication is not None and not root.exists():
         previous = _previous_installed_state(publication[0], build.version)
@@ -323,11 +340,35 @@ def prepare_runtime_state(explicit_config: Path | None = None) -> None:
         manifest["build_version"] = build.version
         manifest["build_revision"] = build.revision
         atomic_write_json(root / SCOPE_MANIFEST, manifest)
+        if _checked_path(root / HOME_SELECTION).is_file():
+            root, prepared = _selected_home(root)
     os.environ["E3_USER_STATE_DIR"] = str(root)
     if not explicit:
         os.environ["E3_CONFIG_PATH"] = str(prepared)
     os.environ["E3_STATE_ISOLATED"] = "1"
     _runtime_publication = publication
+
+
+def _selected_home(scope: Path) -> tuple[Path, Path]:
+    home = _checked_path(scope / HOME_FOLDER)
+    config = _checked_path(home / "config/network-local.json")
+    if not config.is_file() or not _checked_path(home / "secrets/bridge-token.txt").is_file():
+        raise StateScopeError("The separate Home profile is incomplete.")
+    raw = strict_json_loads(config.read_text(encoding="utf-8-sig"))
+    if _checked_path(config.parent / raw["app"]["data_dir"]) != home / "data":
+        raise StateScopeError("Home data must remain inside its own settings folder.")
+    return home, config
+
+
+def installed_home_choice() -> tuple[Path, bool] | None:
+    """Expose switching only for a standard installed session."""
+    if _runtime_publication is None:
+        return None
+    scope = _runtime_publication[1]
+    active = os.environ.get("E3_USER_STATE_DIR")
+    if active and Path(active) in (scope, scope / HOME_FOLDER):
+        return scope, Path(active) == scope / HOME_FOLDER
+    return None
 
 
 def _numeric_version(value: str) -> tuple[int, ...] | None:
@@ -476,6 +517,9 @@ def _read_installed_pointer(pointer: Path) -> tuple[Path, str, str] | None:
         scope = _checked_path(pointer.parent / relative)
         if scope.parent != pointer.parent.resolve():
             raise ValueError("scope escapes installed data")
+        if not scope.exists() or (scope.is_dir() and not any(scope.iterdir())):
+            # A stale pointer to a removed installation has no settings to import.
+            return None
         manifest = _read_manifest(scope)
         if manifest.get("build_version") != raw["version"] or manifest.get("build_revision") != raw["revision"]:
             raise ValueError("scope build identity differs")
