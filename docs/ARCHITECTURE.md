@@ -1,5 +1,14 @@
 # Architecture
 
+## Home calibration lifecycle
+
+The separate Home node owns a private SQLite revision log. Initial enrollment
+uses pinned LAN discovery. Configured clients contact their saved host and
+compare a local digest with the last shared revision. Only startup can replace
+a loaded profile on disk. Background workers publish stable edits using the
+expected revision and report conflicts to Qt. The hardware node continues to
+own job, Z and controller state. See [Home setup](HOME_SETUP.md).
+
 ## Packaged first-run configuration
 
 The packaged entry point records a caller-supplied `E3_CONFIG_PATH` before

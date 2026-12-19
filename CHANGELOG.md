@@ -1,5 +1,12 @@
 # Changelog
 
+## Shared Home calibration
+
+- Added a LAN-only Pi calibration service with automatic onboarding, revision
+  history, stale-write rejection and local backups.
+- Added an owner migration helper and **Help > Pi calibration** for existing
+  installations. Updated maps load before the next desktop session.
+
 ## Packaged first launch
 
 - Open first-time machine setup on a new PC instead of rejecting the bundled

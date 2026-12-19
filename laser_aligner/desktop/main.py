@@ -74,6 +74,7 @@ def _prepare_runtime_startup(
     recovery_runner: Callable[[Any], Any],
     before_runtime: Callable[[], None],
     runtime_factory: Callable[[Path], Any],
+    prepare_home: Callable[[Path], None] | None = None,
 ) -> tuple[Any, bool] | None:
     """Complete every required setup transaction before runtime construction."""
 
@@ -98,6 +99,8 @@ def _prepare_runtime_startup(
         config = Path(recovered.config_path)
         open_machine_setup = bool(recovered.open_machine_setup)
 
+    if prepare_home is not None:
+        prepare_home(config)
     before_runtime()
     return runtime_factory(config), open_machine_setup
 
@@ -130,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             run_first_run_setup,
             run_simulator_recovery,
         )
+        from .home_sync import HomeSyncMonitor
         from .main_window import E3MainWindow
         from .shutdown import arm_process_exit_watchdog
         from .theme import apply_dark_theme
@@ -174,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
                 ),
             )
 
+        home = HomeSyncMonitor()
         prepared = _prepare_runtime_startup(
             Path(config),
             preserved_user_config=preserved_config,
@@ -181,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             first_run_runner=run_first_run_setup,
             recovery_inspector=inspect_recovery,
             recovery_runner=run_simulator_recovery,
+            prepare_home=home.prepare,
             before_runtime=configure_bridge_token,
             runtime_factory=lambda prepared_config: CoreRuntime.from_config(
                 prepared_config,
@@ -222,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     window.shutdownStarted.connect(arm_watchdog_once)
     install_update_menu(window)
     install_first_run_menu(window)
+    home.install(window)
     application.aboutToQuit.connect(prepare_direct_application_quit)
     application.aboutToQuit.connect(window.controller.stop)
     window.show()
