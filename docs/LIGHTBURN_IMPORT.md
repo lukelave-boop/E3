@@ -1,8 +1,9 @@
 # LightBurn project import
 
-E3 can import vector artwork and the usable operation-layer settings from both
-current `.lbrn2` projects and legacy `.lbrn` projects through **File > Import
-LightBurn project…**.
+Choose **File → Import…** or press **Ctrl+I**, then select a current `.lbrn2`
+or legacy `.lbrn` project in the [file picker](DESKTOP_UI.md#import-artwork).
+E3 recognizes the extension and opens the LightBurn review for vector artwork
+and supported operation-layer settings.
 
 The importer is intentionally separate from machine execution. It translates
 LightBurn data into ordinary E3 `SceneObject` and `OperationLayer` records; no

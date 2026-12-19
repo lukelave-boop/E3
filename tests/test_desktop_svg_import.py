@@ -131,11 +131,6 @@ def test_desktop_svg_review_preserves_physical_result_and_one_step_undo(
         """,
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     harness = _harness()
     events: list[str] = []
     reviewed_sha256: list[str] = []
@@ -167,7 +162,7 @@ def test_desktop_svg_review_preserves_physical_result_and_one_step_undo(
     monkeypatch.setattr(main_window_module, "load_svg_project", load)
     initial_active_layer_id = harness.active_layer_id
 
-    E3MainWindow.import_svg(harness)
+    E3MainWindow.import_svg(harness, str(filename))
 
     assert events == ["scan", "review", "load"]
     assert harness.errors == []
@@ -229,11 +224,6 @@ def test_desktop_svg_blocker_never_reaches_strict_import_and_changes_nothing(
         f"{unsupported_content}</svg>",
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def review(manifest, _parent) -> bool:
@@ -248,7 +238,7 @@ def test_desktop_svg_blocker_never_reaches_strict_import_and_changes_nothing(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_svg(harness)
+    E3MainWindow.import_svg(harness, str(filename))
 
     assert len(reviewed) == 1
     assert not reviewed[0].ready_for_parse
@@ -269,11 +259,6 @@ def test_desktop_svg_review_cancel_preserves_complete_authoring_state(
         '<rect width="10" height="10"/></svg>',
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def cancel_review(manifest, _parent) -> bool:
@@ -288,7 +273,7 @@ def test_desktop_svg_review_cancel_preserves_complete_authoring_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_svg(harness)
+    E3MainWindow.import_svg(harness, str(filename))
 
     assert len(reviewed) == 1
     assert reviewed[0].ready_for_parse
@@ -313,11 +298,6 @@ def test_desktop_svg_source_changed_after_approval_preserves_all_state(
     )
     assert len(original.encode("utf-8")) == len(changed.encode("utf-8"))
     filename.write_text(original, encoding="utf-8")
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
 
     def replace_source_after_approval(manifest, _parent) -> bool:
         assert manifest.ready_for_parse
@@ -333,7 +313,7 @@ def test_desktop_svg_source_changed_after_approval_preserves_all_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_svg(harness)
+    E3MainWindow.import_svg(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert harness.notices == []
@@ -353,11 +333,6 @@ def test_desktop_svg_strict_parser_remains_authoritative_after_approval(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
-    monkeypatch.setattr(
         main_window_module,
         "review_import_manifest",
         lambda manifest, _parent: manifest.ready_for_parse,
@@ -370,7 +345,7 @@ def test_desktop_svg_strict_parser_remains_authoritative_after_approval(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_svg(harness)
+    E3MainWindow.import_svg(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert harness.notices == []

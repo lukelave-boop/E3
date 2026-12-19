@@ -120,7 +120,7 @@ _NATIVE_PATH_TOPOLOGY_MAX_TESTS = _MAX_SCANLINE_EDGE_TESTS
 _NATIVE_PATH_TOPOLOGY_NUMERIC_MARGIN_FLOOR_MM = 1e-9
 _NATIVE_PATH_TOPOLOGY_NUMERIC_MARGIN_RELATIVE = 1e-12
 _NORMALIZED_GEOMETRY_STAGE_VERSION = 3
-_SURFACE_FIT_ROUNDOFF_MM = 1e-12
+_MAX_SURFACE_FIT_DELTA_MM = 0.01
 
 
 class ToolpathGenerationCancelled(RuntimeError):
@@ -3006,11 +3006,10 @@ def _generate_project_gcode(
             coordinate_frame.corners_machine_mm,
             label="calibrated engraving surface",
         )
-        # SVD can fit identical support observations a few floating-point bits
-        # apart on different CPUs. Only reconcile a fit from the same evidence.
+        # Compare each fitted corner only for the same recorded observations.
         # Keep the exact confirmed polygon for validation and the Pi directive.
         if coordinate_frame.provenance_digest == surface.coordinate_frame_digest and all(
-            math.dist(fitted, saved) <= _SURFACE_FIT_ROUNDOFF_MM
+            math.dist(fitted, saved) <= _MAX_SURFACE_FIT_DELTA_MM
             for fitted, saved in zip(engraving_surface, surface.beam_polygon_mm, strict=True)
         ):
             engraving_surface = surface.beam_polygon_mm

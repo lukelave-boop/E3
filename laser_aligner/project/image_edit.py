@@ -287,29 +287,86 @@ def _rasterized_outline(path: NativePathGeometry, shape: tuple[int, int]) -> np.
 
 def region_mask(region: Mapping[str, Any], shape: tuple[int, int]) -> np.ndarray:
     """Rasterize one already validated edit; useful for incremental brush UI."""
-    height, width = shape
+    output = np.zeros(shape, dtype=np.uint8)
+    _paint_region(region, output, 1)
+    return output != 0
+
+
+def _paint_region(region: Mapping[str, Any], output: np.ndarray, value: int) -> None:
+    """Paint in place so repeated regions do not each allocate a full image."""
+    height, width = output.shape
     points = np.asarray(region["points"], dtype=float)
     pixels = np.column_stack(((points[:, 0] + 0.5) * width - 0.5, (0.5 - points[:, 1]) * height - 0.5))
     fixed = np.rint(pixels * 256).astype(np.int32)
-    output = np.zeros(shape, dtype=np.uint8)
     kind = region["kind"]
     if kind == "rectangle":
-        cv2.rectangle(output, tuple(fixed[0]), tuple(fixed[1]), 255, -1, shift=8)
+        cv2.rectangle(output, tuple(fixed[0]), tuple(fixed[1]), value, -1, shift=8)
     elif kind == "ellipse":
         center = tuple(np.rint((fixed[0] + fixed[1]) / 2).astype(int))
         axes = tuple(np.rint(np.abs(fixed[1] - fixed[0]) / 2).astype(int))
-        cv2.ellipse(output, center, axes, 0, 0, 360, 255, -1, shift=8)
+        cv2.ellipse(output, center, axes, 0, 0, 360, value, -1, shift=8)
     elif kind == "polygon":
-        cv2.fillPoly(output, [fixed], 255, shift=8)
+        cv2.fillPoly(output, [fixed], value, shift=8)
     elif kind == "brush":
         radius = max(1, round(float(region["radius"]) * min(width, height) * 256))
         for point in fixed:
-            cv2.circle(output, tuple(point), radius, 255, -1, shift=8)
+            cv2.circle(output, tuple(point), radius, value, -1, shift=8)
         if len(fixed) > 1:
-            cv2.polylines(output, [fixed], False, 255, max(1, round(radius * 2 / 256)), shift=8)
+            cv2.polylines(output, [fixed], False, value, max(1, round(radius * 2 / 256)), shift=8)
     else:
         raise ValueError("Unsupported image selection kind")
-    return output != 0
+
+
+def subtract_pixel_mask(settings: dict[str, Any], mask: np.ndarray) -> dict[str, Any]:
+    """Append exact, source-frame exclusions without restoring any previous edits.
+
+    Split through interior holes until each contour can be filled independently.
+    Saving pixel centres, rather than the fitted vector, preserves thin lines and
+    nested islands without applying a vector fitting tolerance to raster data.
+    """
+    validate_edit(settings)
+    if mask.dtype != np.bool_ or list(mask.shape[::-1]) != settings["source_size"]:
+        raise ValueError("Selection must match the original image")
+    result = copy.deepcopy(settings)
+    regions = result["regions"]
+    point_count = sum(len(region["points"]) for region in regions)
+    height, width = mask.shape
+    check = np.zeros(mask.shape, np.uint8)
+    pending = [(0, height)]
+    while pending:
+        top, bottom = pending.pop()
+        contours, tree = cv2.findContours(
+            mask[top:bottom].astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE,
+        )
+        if tree is None:
+            continue
+        if len(contours) > MAX_REGIONS:
+            raise ValueError("Too many separate marks. Select a smaller area.")
+        holes = np.flatnonzero(tree[0, :, 3] >= 0)
+        if holes.size:
+            # Cut across the middle hole, keeping the two bands disjoint.
+            rows = sorted(int(contours[i][0, 0, 1]) for i in holes)
+            split = top + rows[len(rows) // 2] + 1
+            if not top < split < bottom:
+                raise ValueError("Cannot separate holes in the selected marks")
+            pending.extend(((split, bottom), (top, split)))
+            continue
+        for contour in contours:
+            points = [[(x + .5) / width - .5, .5 - (y + top + .5) / height]
+                      for x, y in contour[:, 0].tolist()]
+            # A single pixel or a straight one-pixel stroke is a degenerate
+            # polygon. Repeating an endpoint retains its exact raster footprint.
+            while len(points) < 3:
+                points.append(points[-1][:])
+            point_count += len(points)
+            if len(regions) >= MAX_REGIONS or point_count > MAX_REGION_POINTS:
+                raise ValueError("Selection exceeds the image edit limit. Select fewer marks.")
+            region = {"kind": "polygon", "operation": "subtract", "points": points, "radius": 0.0}
+            _paint_region(region, check, 1)
+            regions.append(region)
+    if not np.array_equal(check, mask):
+        raise ValueError("Cannot preserve the selected pixels exactly. Refine the selection.")
+    return result
 
 
 def process_image(
@@ -338,8 +395,7 @@ def process_image(
         if settings["mask_enabled"] and settings["outline"] is not None:
             allowed &= rasterize_outline(settings["outline"], gray.shape)
         for region in settings["regions"]:
-            selected = region_mask(region, gray.shape)
-            allowed[selected] = region["operation"] != "subtract"
+            _paint_region(region, allowed.view(np.uint8), int(region["operation"] != "subtract"))
     if source_allowed is not None:
         # Fully transparent original pixels are never eligible, including after
         # Restore. Composited grayscale cannot itself retain this distinction.
@@ -354,6 +410,7 @@ def outline_from_mask(
     settings: Mapping[str, Any] | None = None,
     *,
     cancel_check: Callable[[], bool] | None = None,
+    outside_per_mark: bool = False,
 ) -> NativePathGeometry:
     """Fit editable lines/Béziers using the existing shared authoritative fitter."""
     from .raster_vectorize import (
@@ -374,8 +431,20 @@ def outline_from_mask(
         cancellation_checkpoint=checkpoint,
     )
     contours, parents = mask_contours(
-        binary, include_holes=options["include_holes"], cancel_check=cancel_check,
+        binary, include_holes=options["include_holes"] or outside_per_mark, cancel_check=cancel_check,
     )
+    if outside_per_mark:
+        # The mask tracer returns parents before children. Omit the inside of
+        # each border, but retain separate marks nested inside that border.
+        kept: dict[int, int] = {}
+        outer_parents = []
+        for index, parent in enumerate(parents):
+            if parent in kept:  # This edge surrounds a hole.
+                continue
+            kept[index] = len(kept)
+            outer_parents.append(None if parent is None else kept[parents[parent]])
+        contours = [contours[index] for index in kept]
+        parents = outer_parents
     height, width = binary.shape
     physical: list[np.ndarray] = []
     for contour in contours:

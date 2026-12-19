@@ -1,7 +1,8 @@
 # G-code project import
 
-E3 can import existing 2-D laser G-code through **File > Import G-code…**. The
-importer accepts `.gc`, `.gcode`, `.nc`, and `.tap` text files.
+Choose **File → Import…** or press **Ctrl+I**, then select a 2-D laser G-code
+file (`.gc`, `.gcode`, `.nc`, or `.tap`). The [file picker](DESKTOP_UI.md#import-artwork)
+opens directly. E3 recognizes the extension and opens the G-code review.
 
 ## Pre-import review
 

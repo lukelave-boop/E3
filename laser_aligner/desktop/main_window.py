@@ -31,10 +31,11 @@ from ..materials import (
 )
 from ..planning import PlanningCache
 from ..project import (
-    GCODE_FILE_DIALOG_FILTER,
-    LIGHTBURN_FILE_DIALOG_FILTER,
-    RASTER_FILE_DIALOG_FILTER,
-    SVG_FILE_DIALOG_FILTER,
+    DEFAULT_IMPORTER_REGISTRY,
+    GCODE_IMPORTER_SPEC,
+    LIGHTBURN_IMPORTER_SPEC,
+    RASTER_IMPORTER_SPEC,
+    SVG_IMPORTER_SPEC,
     AddLayerCommand,
     AddObjectCommand,
     AddObjectsCommand,
@@ -197,10 +198,8 @@ _AUTHORING_ACTION_KEYS = (
     "save",
     "save_as",
     "save_template",
-    "import_svg",
-    "import_gcode",
-    "import_lightburn",
-    "import_image",
+    "import_file",
+    "assign_parts",
     "undo",
     "redo",
     "delete",
@@ -597,32 +596,20 @@ class E3MainWindow(QtWidgets.QMainWindow):
         action("save", "Save project", "Ctrl+S", QtWidgets.QStyle.StandardPixmap.SP_DialogSaveButton)
         action("save_as", "Save project as…", "Ctrl+Shift+S")
         action("save_template", "Save project as cutting template…")
-        import_actions = (
-            ("import_svg", "SVG…", "Ctrl+I", "Import SVG…"),
-            ("import_gcode", "G-code…", None, "Import G-code…"),
-            (
-                "import_lightburn",
-                "LightBurn project…",
-                None,
-                "Import LightBurn project…",
-            ),
-            (
-                "import_image",
-                "Raster image…",
-                "Ctrl+Shift+I",
-                "Import raster image…",
-            ),
+        import_file = action("import_file", "Import…")
+        import_file.setShortcuts(
+            [QtGui.QKeySequence("Ctrl+I"), QtGui.QKeySequence("Ctrl+Shift+I")]
         )
-        for key, text, shortcut, tool_tip in import_actions:
-            item = action(key, text, shortcut)
-            item.setIconText(tool_tip)
-            item.setToolTip(tool_tip)
+        import_file.setToolTip("Import an image, SVG, LightBurn project or G-code file")
         action("quit", "Quit", "Ctrl+Q")
         action("undo", "Undo", "Ctrl+Z", QtWidgets.QStyle.StandardPixmap.SP_ArrowBack)
         action("redo", "Redo", "Ctrl+Shift+Z", QtWidgets.QStyle.StandardPixmap.SP_ArrowForward)
         action("delete", "Delete", "Delete", QtWidgets.QStyle.StandardPixmap.SP_TrashIcon)
         action("duplicate", "Duplicate", "Ctrl+D")
         action("select_all", "Select all", "Ctrl+A")
+        action("assign_parts", "Raster / Vector parts…", "Ctrl+Shift+R").setToolTip(
+            "Select parts of an image or individual contours and choose Raster or Vector"
+        )
         action("group", "Group", "Ctrl+G")
         action("ungroup", "Ungroup", "Ctrl+Shift+G")
         action("align_left", "Align left")
@@ -702,10 +689,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.actions["save"].triggered.connect(self.save_project)
         self.actions["save_as"].triggered.connect(lambda: self.save_project(save_as=True))
         self.actions["save_template"].triggered.connect(self.save_current_as_template)
-        self.actions["import_svg"].triggered.connect(self.import_svg)
-        self.actions["import_gcode"].triggered.connect(self.import_gcode)
-        self.actions["import_lightburn"].triggered.connect(self.import_lightburn)
-        self.actions["import_image"].triggered.connect(self.import_image)
+        self.actions["import_file"].triggered.connect(self.import_file)
+        self.actions["assign_parts"].triggered.connect(self.assign_parts)
         self.actions["quit"].triggered.connect(self.close)
         self.actions["undo"].triggered.connect(self.history.undo)
         self.actions["redo"].triggered.connect(self.history.redo)
@@ -778,16 +763,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
             "save",
             "save_as",
             "save_template",
+            "import_file",
         ):
             file_menu.addAction(self.actions[key])
-        self.import_menu = file_menu.addMenu("Import")
-        for key in (
-            "import_svg",
-            "import_gcode",
-            "import_lightburn",
-            "import_image",
-        ):
-            self.import_menu.addAction(self.actions[key])
         file_menu.addSeparator()
         file_menu.addAction(self.actions["quit"])
 
@@ -797,6 +775,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         edit_menu.addSeparator()
         edit_menu.addAction(self.actions["group"])
         edit_menu.addAction(self.actions["ungroup"])
+        edit_menu.addAction(self.actions["assign_parts"])
 
         tools_menu = self.menuBar().addMenu("&Tools")
         tools_menu.addAction(self.actions["refresh_camera"])
@@ -876,7 +855,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         file_toolbar.setToolButtonStyle(
             QtCore.Qt.ToolButtonStyle.ToolButtonIconOnly
         )
-        for key in ("new", "open", "save", "import_svg"):
+        for key in ("new", "open", "save", "import_file"):
             file_toolbar.addAction(self.actions[key])
 
         edit_toolbar = self.addToolBar("Edit")
@@ -1075,6 +1054,14 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.layer_profiles_bar = LayerProfilesBar(self)
         self.layer_panel.layout().insertWidget(0, self.layer_profiles_bar)
         self.object_panel = ObjectPanel()
+        parts_button = QtWidgets.QToolButton(self.object_panel)
+        parts_button.setObjectName("assignPartsButton")
+        parts_button.setDefaultAction(self.actions["assign_parts"])
+        parts_button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextOnly)
+        parts_button.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
+        )
+        self.object_panel.layout().insertWidget(0, parts_button)
         self.transform_panel = TransformPanel()
         self.trace_panel = TracePanel()
         self.template_panel = TemplatePanel()
@@ -2268,15 +2255,31 @@ class E3MainWindow(QtWidgets.QMainWindow):
         )
         self.workspace.select_objects(selected)
 
-    def import_svg(self) -> None:
+    def import_file(self) -> None:
+        handlers = {
+            SVG_IMPORTER_SPEC: self.import_svg,
+            RASTER_IMPORTER_SPEC: self.import_image,
+            LIGHTBURN_IMPORTER_SPEC: self.import_lightburn,
+            GCODE_IMPORTER_SPEC: self.import_gcode,
+        }
+        patterns = " ".join(
+            f"*{suffix} *{suffix.upper()}" for spec in handlers for suffix in spec.suffixes
+        )
         filename, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
-            "Import SVG",
+            "Import",
             str(Path.home()),
-            SVG_FILE_DIALOG_FILTER,
+            f"Supported files ({patterns})",
         )
         if not filename:
             return
+        handler = handlers.get(DEFAULT_IMPORTER_REGISTRY.for_path(filename))
+        if handler is None:
+            self.show_error("Unsupported file type. Choose a file listed in the Import dialog.")
+            return
+        handler(filename)
+
+    def import_svg(self, filename: str) -> None:
         try:
             manifest = scan_svg_file(filename)
         except Exception as exc:
@@ -2312,15 +2315,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except Exception as exc:
             self.show_error(f"Could not import SVG: {exc}")
 
-    def import_gcode(self) -> None:
-        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            "Import G-code",
-            str(Path.home()),
-            GCODE_FILE_DIALOG_FILTER,
-        )
-        if not filename:
-            return
+    def import_gcode(self, filename: str) -> None:
         try:
             manifest = scan_gcode_file(filename)
         except Exception as exc:
@@ -2399,15 +2394,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             "review every speed and power value before enabling output"
         )
 
-    def import_lightburn(self) -> None:
-        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            "Import LightBurn project",
-            str(Path.home()),
-            LIGHTBURN_FILE_DIALOG_FILTER,
-        )
-        if not filename:
-            return
+    def import_lightburn(self, filename: str) -> None:
         try:
             manifest = scan_lightburn_file(filename)
         except Exception as exc:
@@ -2486,15 +2473,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             "review every setting before enabling output"
         )
 
-    def import_image(self) -> None:
-        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            "Import raster image",
-            str(Path.home()),
-            RASTER_FILE_DIALOG_FILTER,
-        )
-        if not filename:
-            return
+    def import_image(self, filename: str) -> None:
         try:
             manifest = scan_raster_file(filename)
         except Exception as exc:
@@ -2559,7 +2538,50 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except Exception as exc:
             self.show_error(f"Could not detach image outline: {exc}")
 
-    def edit_image_for_engraving(self, object_id: str) -> None:
+    def assign_parts(self) -> None:
+        """Review the selection without ever emitting machine commands."""
+        from ..project.part_operations import make_part_operations_command
+        from .vector_parts import VectorPartsDialog
+
+        if self._closing or self._authoring_freeze_owner is not None:
+            return
+        selection = set(self.workspace.selected_object_ids())
+        document = self.document
+        revision = document.revision
+        objects = [item for item in document.objects if item.id in selection]
+        if not objects:
+            self.show_notice("Select one image or the vector artwork to separate first.")
+            return
+        dialog = None
+        try:
+            for item in objects:
+                if item.locked or is_stock_boundary(item):
+                    raise ValueError("Select unlocked artwork without stock boundaries.")
+                if not item.visible or not document.get_layer(item.layer_id).visible:
+                    raise ValueError("Show the artwork and its layer first.")
+                if item.metadata.get("image_outline", {}).get("linked"):
+                    raise ValueError("Detach the linked outline in Objects before splitting it.")
+            if len(objects) == 1 and objects[0].kind is ObjectKind.IMAGE:
+                self.edit_image_for_engraving(objects[0].id, parts=True)
+                return
+            dialog = VectorPartsDialog(objects, self)
+            if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+                return
+            if (self._closing or self._authoring_freeze_owner is not None
+                    or self.document is not document or document.revision != revision
+                    or set(self.workspace.selected_object_ids()) != selection):
+                raise ValueError("The project or selection changed. Review the parts again.")
+            command = make_part_operations_command(document, dialog.assignments)
+            self.history.execute(command)
+            self.workspace.select_objects(list(command.result_ids))
+            self.show_notice("Parts assigned. Review the new layers in Cuts. Output is off and power is 0%.")
+        except Exception as exc:
+            self.show_error(f"Could not assign parts: {exc}")
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
+
+    def edit_image_for_engraving(self, object_id: str, *, parts: bool = False) -> None:
         from ..project.image_edit import offset_outline
         from ..project.image_outline import AddOutlineCommand
         from .image_editor import ImageEditorDialog
@@ -2578,22 +2600,48 @@ class E3MainWindow(QtWidgets.QMainWindow):
             if payload.identity.path != identity[0]:
                 raise ValueError("The image source differs from its canvas preview")
             before = source.to_dict()
-            dialog = ImageEditorDialog(payload, source.geometry,
-                                       source.transform.width_mm, source.transform.height_mm, self)
+            document = self.document
+            revision = document.revision
+            editor = ImageEditorDialog
+            if parts:
+                from .bitmap_parts import BitmapPartsDialog
+
+                editor = BitmapPartsDialog
+            dialog = editor(payload, source.geometry, source.transform.width_mm, source.transform.height_mm, self)
             if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
                 return
-            read_raster_asset_payload(asset, expected_source_sha256=payload.identity.sha256)
-            if self.document.get_object(object_id).to_dict() != before:
+            current = read_raster_asset_payload(asset, expected_source_sha256=payload.identity.sha256)
+            if (current.identity.path != payload.identity.path
+                    or self.document is not document or document.revision != revision
+                    or self.document.get_object(object_id).to_dict() != before
+                    or self.workspace.selected_object_ids() != [object_id]
+                    or getattr(self, "_closing", False)
+                    or getattr(self, "_authoring_freeze_owner", None) is not None):
                 raise ValueError("The image changed during review; reopen the image editor")
             geometry = dict(source.geometry)
             geometry["image_edit"] = dialog.settings
             commands = []
-            if geometry != source.geometry:
+            hide_source = parts and dialog.hide_source
+            if hide_source:
+                commands.append(UpdateObjectPropertiesCommand(document, object_id, {"visible": False}))
+            elif geometry != source.geometry:
                 commands.append(UpdateObjectShapeCommand(
                     self.document, object_id, source.transform, geometry,
                     description="Edit image for engraving",
                 ))
-            if dialog.create_vector:
+            selected_id = object_id
+            if parts:
+                if dialog.vector_outline is None or not commands:
+                    raise ValueError("Choose at least one mark to convert to Vector.")
+                if not hide_source and document.get_layer(source.layer_id).mode != LayerMode.RASTER:
+                    raise ValueError("Assign the image to a Raster layer before splitting it.")
+                outline_command = AddOutlineCommand(
+                    document, object_id, dialog.vector_outline, include_holes=not dialog.outside_only.isChecked()
+                )
+                commands.append(outline_command)
+                if hide_source:
+                    selected_id = outline_command.item.id
+            elif dialog.create_vector:
                 outline = offset_outline(
                     dialog.vector_outline, source.transform.width_mm, source.transform.height_mm,
                     dialog.offset_mm, include_holes=dialog.include_holes,
@@ -2620,8 +2668,11 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 for command in reversed(commands):
                     command.undo()
 
-            self.history.execute(FunctionalCommand("Edit image for engraving", redo, undo))
-            self.workspace.select_objects([object_id])
+            description = "Assign Raster and Vector parts" if parts else "Edit image for engraving"
+            self.history.execute(FunctionalCommand(description, redo, undo))
+            self.workspace.select_objects([selected_id])
+            if parts:
+                self.show_notice("Vector outline added. Review it in Cuts. Output is off and power is 0%.")
         except Exception as exc:
             self.show_error(f"Could not apply image edits: {exc}")
         finally:

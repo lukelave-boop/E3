@@ -11,10 +11,8 @@ def test_lightburn_import_is_exposed_by_the_desktop_file_menu() -> None:
         / "main_window.py"
     ).read_text(encoding="utf-8")
 
-    assert '"import_lightburn",\n                "LightBurn project…"' in source
-    assert 'self.actions["import_lightburn"].triggered.connect(self.import_lightburn)' in source
-    assert 'self.import_menu.addAction(self.actions[key])' in source
-    assert "def import_lightburn(self) -> None:" in source
+    assert 'self.actions["import_file"].triggered.connect(self.import_file)' in source
+    assert "LIGHTBURN_IMPORTER_SPEC: self.import_lightburn" in source
     assert "scan_lightburn_file(" in source
     assert "review_import_manifest(manifest, self)" in source
     assert "load_lightburn_project(" in source

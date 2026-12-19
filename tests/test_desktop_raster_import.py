@@ -108,11 +108,6 @@ def test_desktop_raster_review_preserves_result_and_existing_undo_semantics(
 ) -> None:
     filename = tmp_path / "engraving.png"
     _write_image(filename, width=12, height=6, value=83)
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     harness = _harness()
     events: list[str] = []
     reviewed_sha256: list[str] = []
@@ -142,7 +137,7 @@ def test_desktop_raster_review_preserves_result_and_existing_undo_semantics(
     monkeypatch.setattr(main_window_module, "read_raster_asset_payload", read)
     initial_layer_ids = [layer.id for layer in harness.document.layers]
 
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
 
     assert events == ["scan", "review", "load"]
     assert harness.errors == []
@@ -201,17 +196,13 @@ def test_raster_import_preserves_existing_layer_output_choice(
 ) -> None:
     filename = tmp_path / "engraving.png"
     _write_image(filename, width=12, height=6, value=83)
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog, "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     monkeypatch.setattr(main_window_module, "review_import_manifest", lambda *_: True)
     harness = _harness()
     layer = harness.document.get_layer(harness.active_layer_id)
     layer.mode = LayerMode.RASTER
     layer.output_enabled = output_enabled
     layer_count = len(harness.document.layers)
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
     assert not harness.errors
     assert len(harness.document.layers) == layer_count
     assert harness.document.objects[0].layer_id == layer.id
@@ -227,11 +218,6 @@ def test_desktop_raster_blocker_never_reaches_strict_probe_and_changes_nothing(
 ) -> None:
     filename = tmp_path / "invalid.png"
     filename.write_bytes(b"not a supported raster image")
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def review(manifest, _parent) -> bool:
@@ -250,7 +236,7 @@ def test_desktop_raster_blocker_never_reaches_strict_probe_and_changes_nothing(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
 
     assert len(reviewed) == 1
     assert not reviewed[0].ready_for_parse
@@ -267,11 +253,6 @@ def test_desktop_raster_review_cancel_preserves_complete_authoring_state(
 ) -> None:
     filename = tmp_path / "cancel.png"
     _write_image(filename, width=8, height=5, value=127)
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     reviewed = []
 
     def cancel_review(manifest, _parent) -> bool:
@@ -290,7 +271,7 @@ def test_desktop_raster_review_cancel_preserves_complete_authoring_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
 
     assert len(reviewed) == 1
     assert reviewed[0].ready_for_parse
@@ -310,11 +291,6 @@ def test_desktop_raster_source_changed_after_approval_preserves_all_state(
     _write_image(replacement, width=9, height=7, value=220)
     changed = replacement.read_bytes()
     assert len(filename.read_bytes()) == len(changed)
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
 
     def replace_source_after_approval(manifest, _parent) -> bool:
         assert manifest.ready_for_parse
@@ -330,7 +306,7 @@ def test_desktop_raster_source_changed_after_approval_preserves_all_state(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert harness.notices == []
@@ -345,11 +321,6 @@ def test_desktop_raster_strict_probe_remains_authoritative_after_approval(
 ) -> None:
     filename = tmp_path / "strict.png"
     _write_image(filename, width=8, height=5, value=64)
-    monkeypatch.setattr(
-        QtWidgets.QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(filename), ""),
-    )
     monkeypatch.setattr(
         main_window_module,
         "review_import_manifest",
@@ -367,7 +338,7 @@ def test_desktop_raster_strict_probe_remains_authoritative_after_approval(
     harness = _harness(with_existing_object=True)
     before = _state_snapshot(harness)
 
-    E3MainWindow.import_image(harness)
+    E3MainWindow.import_image(harness, str(filename))
 
     assert _state_snapshot(harness) == before
     assert harness.notices == []

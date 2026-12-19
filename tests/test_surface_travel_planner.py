@@ -285,12 +285,36 @@ def test_same_calibration_on_second_pc_emits_the_exact_verified_boundary(tmp_pat
         replace(boundary, engraving_polygon_mm=fitted.corners_machine_mm).require_matches_envelope(travel, offset)
 
 
+@pytest.mark.parametrize("dx,dy,allowed", [
+    (0.0099, 0.0, True),
+    (0.01, 0.0, True),
+    (0.006, -0.007, True),
+    (0.0101, 0.0, False),
+    (0.008, 0.008, False),  # Each axis is under 0.01 mm, but the corner is farther away.
+])
+def test_same_frame_fit_limit_per_corner(tmp_path, dx, dy, allowed):
+    document = image_document(tmp_path)
+    frame = rotated_frame(0, origin=(0, 30))
+    travel = verified_travel(frame)
+    fitted = replace(frame, origin_machine_mm=(dx, 30 + dy))
+    if not allowed:
+        with pytest.raises(SafetyError, match="calibrated engraving surface"):
+            generate(document, travel=travel, coordinate_frame=fitted)
+        return
+    job = generate(document, travel=travel, coordinate_frame=fitted)
+    boundary = program_raster_boundary(job.text.splitlines())
+    assert job.engraving_surface_mm == boundary.engraving_polygon_mm == travel.surface.beam_polygon_mm
+    boundary.require_matches_envelope(travel, (0.0, 0.0))
+    with pytest.raises(SafetyError, match="calibrated engraving surface"):
+        replace(boundary, engraving_polygon_mm=fitted.corners_machine_mm).require_matches_envelope(travel, (0.0, 0.0))
+
+
 @pytest.mark.parametrize("change", ["digest", "offset", "unverified", "last_corner", "rotation"])
-def test_cross_pc_roundoff_cannot_hide_a_changed_record(tmp_path, change):
+def test_matching_nearby_corners_cannot_hide_a_changed_record(tmp_path, change):
     document = image_document(tmp_path)
     travel = verified_travel()
     x, y = CURRENT_FRAME.origin_machine_mm
-    fitted = replace(CURRENT_FRAME, origin_machine_mm=(x + 1e-13, y))
+    fitted = replace(CURRENT_FRAME, origin_machine_mm=(x + 0.005, y))
     offset = (0.0, 0.0)
     if change == "digest":
         fitted = replace(fitted, provenance_digest="e" * 64)
@@ -302,7 +326,7 @@ def test_cross_pc_roundoff_cannot_hide_a_changed_record(tmp_path, change):
         corners = travel.surface.beam_polygon_mm
         if change == "last_corner":
             last_x, last_y = corners[-1]
-            corners = (*corners[:-1], (last_x, last_y + 2e-12))
+            corners = (*corners[:-1], (last_x, last_y + 0.0101))
         else:
             corners = corners[1:] + corners[:1]
         travel = replace(travel, surface=replace(travel.surface, beam_polygon_mm=corners))

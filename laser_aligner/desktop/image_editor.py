@@ -39,13 +39,14 @@ class _TraceSignals(QtCore.QObject):
 
 
 class _TraceWorker(QtCore.QRunnable):
-    def __init__(self, generation, gray, options, edited_mask=False):
+    def __init__(self, generation, gray, options, edited_mask=False, *, outside_per_mark=False):
         super().__init__()
         self.signals = _TraceSignals()
         self.generation = generation
         self.gray = gray
         self.options = options
         self.edited_mask = edited_mask
+        self.outside_per_mark = outside_per_mark
         self.cancelled = threading.Event()
 
     def run(self):
@@ -53,8 +54,13 @@ class _TraceWorker(QtCore.QRunnable):
         try:
             if self.cancelled.is_set():
                 return
-            result = (outline_from_mask(self.gray, self.options, cancel_check=self.cancelled.is_set) if self.edited_mask else
-                      trace_foreground(self.gray, self.options, cancel_check=self.cancelled.is_set))
+            if self.edited_mask:
+                result = outline_from_mask(
+                    self.gray, self.options, cancel_check=self.cancelled.is_set,
+                    outside_per_mark=self.outside_per_mark,
+                )
+            else:
+                result = trace_foreground(self.gray, self.options, cancel_check=self.cancelled.is_set)
         except Exception as exc:
             error = str(exc)
         finally:
