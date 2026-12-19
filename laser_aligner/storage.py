@@ -8,6 +8,25 @@ from pathlib import Path
 from typing import Any
 
 
+def io_path(path: Path, *, tree: bool = False) -> Path:
+    """Use a Windows extended path only at the I/O boundary, never in saved settings.
+
+    A camera binding has a 64-digit filename. Its temporary copy and backups can
+    exceed MAX_PATH even on a normal local profile. Give tree operations room for
+    descendants, including on Windows systems without long paths enabled.
+    """
+    if os.name != "nt" or not path.is_absolute():
+        return path
+    name = str(path)
+    if name.startswith(("\\\\?\\", "\\\\.\\")) or ".." in path.parts:
+        return path
+    if not tree and len(name.encode("utf-16-le", "surrogatepass")) < 460:
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"JSON numbers must be finite; unsupported constant {value}")
 
@@ -95,6 +114,7 @@ def _fsync_parent_directory(path: Path) -> None:
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
+    path = io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temp_name)
@@ -113,6 +133,7 @@ def atomic_write_json(path: Path, data: Any) -> None:
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Replace a binary artifact only after its complete payload reaches disk."""
 
+    path = io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temp_name)
@@ -160,6 +181,7 @@ def atomic_write_bytes_if_absent(
     another process while the temporary payload is being prepared.
     """
 
+    path = io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temp_path = Path(temp_name)

@@ -452,3 +452,30 @@ def test_test_pointer_failure_or_contention_never_blocks_an_existing_scope(tmp_p
     with pytest.raises(state_scope.StateScopeError, match="pointer is invalid"):
         state_scope.prepare_test_state(new_root, baseline, version="0.7.300", revision="b" * 40)
     assert not new_root.exists()
+
+
+def test_frozen_first_launch_repairs_empty_directory_with_stale_pointer(tmp_path, monkeypatch):
+    from laser_aligner import deployment
+
+    seed = tmp_path / "local"
+    version = "0.8.2"
+    revision = "a" * 40
+    empty = seed / "state-scopes/installed" / f"{version}-{revision}"
+    empty.mkdir(parents=True)
+    (empty.parent / "last-successful.json").write_text(json.dumps({
+        "schema_version": 1, "version": version, "revision": revision, "scope": empty.name,
+    }))
+    for key in ("E3_USER_STATE_DIR", "E3_CONFIG_PATH", "E3_STATE_ISOLATED", "E3_DEV_TEST"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.setattr(state_scope, "platform_user_data_dir", lambda: seed)
+    monkeypatch.setattr(state_scope, "legacy_user_data_dir", lambda: tmp_path / "legacy")
+    monkeypatch.setattr(state_scope, "_runtime_publication", None)
+    monkeypatch.setattr(state_scope.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(deployment, "load_build_info", lambda: SimpleNamespace(version=version, revision=revision))
+    template = tmp_path / "pkg/config/default.json"
+    template.parent.mkdir(parents=True)
+    template.write_text('{"app":{"data_dir":"../data"}}')
+    monkeypatch.setattr(deployment, "application_root", lambda: template.parent.parent)
+    state_scope.prepare_runtime_state()
+    assert (empty / state_scope.SCOPE_MANIFEST).is_file()
+    assert deployment.resolve_launch_profile().config_path.name == "default.json"

@@ -283,3 +283,75 @@ def test_imported_alias_still_requires_authenticated_live_camera(tmp_path, monke
     assert other.bed_calibration_validity()["state"] == "STALE"
     monkeypatch.setattr(other.camera, "calibration_identity", lambda: "a" * 64)
     assert other.bed_calibration_validity()["state"] == "VALID"
+
+
+def test_import_uses_private_staging_even_with_shared_temp_data_file(tmp_path, monkeypatch):
+    import tempfile
+
+    profile = dict(make_profile(tmp_path / "owner"), revision=1)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    occupied = temp / "data"
+    occupied.write_bytes(b"unrelated")
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    assert install(tmp_path / "client", IP, profile).is_file()
+    assert occupied.read_bytes() == b"unrelated"
+    assert list(temp.iterdir()) == [occupied]
+
+
+def test_long_binding_survives_link_sync_and_upgrade(tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    from laser_aligner import home_setup, state_scope
+    from laser_aligner.calibration.camera_identity import CameraEndpointBindings
+    from laser_aligner.home_sync import HomeSync
+    from laser_aligner.storage import io_path
+
+    monkeypatch.delenv("E3_BRIDGE_TOKEN", raising=False)
+    profile = dict(make_profile(tmp_path / "owner"), revision=1)
+    key = "1920x1080-manual-focus-010"
+    digest = "a" * 64
+    binding = f"camera_endpoint_bindings/{digest}.json"
+    record = encoded({"schema_version": 1, "identity": "2" * 64})
+    profile["calibration"][binding] = record
+    monkeypatch.setattr(home_setup, "fetch", lambda ip: profile)
+    base = tmp_path / "long-installation"
+    root = base / ("scope-" + "x" * max(25, 136 - len(str(base))))
+    optical = root / "data/calibration_profiles" / key
+    logical = optical / binding
+    assert len(str(logical)) > 260
+    if os.name == "nt":
+        assert str(io_path(logical)).startswith("\\\\?\\")
+    try:
+        install(root, IP, profile)
+        assert read_calibration(optical)[binding] == record
+        ids = CameraEndpointBindings(optical)
+        assert ids.identity_matches(digest, "2" * 64)
+        assert not ids.identity_matches(digest, "3" * 64)
+        link = HomeSync(root)
+        assert link.startup() == "" and link.enabled
+        assert "Restart" in link.prefer_pi()
+        assert "Loaded" in HomeSync(root).startup()
+        assert read_calibration(optical)[binding] == record
+        upgrade = root.with_name(root.name + "-next")
+        state_scope.prepare_state_scope(upgrade, root)
+        assert read_calibration(upgrade / "data/calibration_profiles" / key)[binding] == record
+        assert not CameraEndpointBindings(upgrade / "data/calibration_profiles" / key).identity_matches(digest, "3" * 64)
+    finally:
+        if base.exists():
+            shutil.rmtree(io_path(base, tree=True))
+
+
+def test_import_reuses_only_identical_orphaned_calibration(tmp_path):
+    profile = dict(make_profile(tmp_path / "author"), revision=1)
+    root = tmp_path / "client"
+    existing = root / "data/calibration_profiles/1920x1080-manual-focus-010/profile.json"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"unrelated")
+    with pytest.raises(FileExistsError):
+        install(root, IP, profile)
+    assert existing.read_bytes() == b"unrelated"
+    assert not (root / "data/machines.json").exists()
+    existing.write_bytes(base64.b64decode(profile["calibration"]["profile.json"]))
+    assert install(root, IP, profile).exists()

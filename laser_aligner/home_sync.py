@@ -17,7 +17,7 @@ from . import home_setup as node
 from .calibration.profiles import CalibrationProfileSignature
 from .home_profile import optics, read_calibration, validate_profile
 from .state_scope import _checked_path, _snapshot_tree
-from .storage import atomic_write_bytes, atomic_write_json, strict_json_loads
+from .storage import atomic_write_bytes, atomic_write_json, io_path, strict_json_loads
 
 CONFLICT = ("This PC and the Pi have different calibrations. Both copies were kept. "
             "See Help > Pi calibration to use the Pi copy.")
@@ -190,7 +190,7 @@ class HomeSync:
         camera = profile["config"]["camera"]
         key = _key(optics(profile["config"]))
         target = _checked_path(self.profiles / key)
-        backups = _checked_path(self.root / "backups/home-calibration")
+        backups = io_path(_checked_path(self.root / "backups/home-calibration"), tree=True)
         backups.mkdir(parents=True, exist_ok=True)
         backup = Path(tempfile.mkdtemp(dir=backups))
         original = _snapshot_tree(target)
@@ -198,7 +198,7 @@ class HomeSync:
         with tempfile.TemporaryDirectory(dir=backups) as staging:
             new = Path(staging) / key
             if target.exists():
-                shutil.copytree(target, new)
+                shutil.copytree(io_path(target, tree=True), new)
                 for name in read_calibration(target):
                     (new / name).unlink()
             for name, content in profile["calibration"].items():

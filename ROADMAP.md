@@ -1,5 +1,9 @@
 # Roadmap
 
+## Windows Home profile import
+
+Implemented long-path handling and a reversible Home setup for existing PCs. Live Home network verification remains outstanding.
+
 ## Home onboarding
 
 Implemented adapter-aware first-run discovery and a direct Pi fallback. Verify across Windows Wi-Fi and Ethernet clients.

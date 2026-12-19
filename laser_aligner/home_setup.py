@@ -16,7 +16,8 @@ import time
 from pathlib import Path
 
 from .deployment import user_config_path, user_state_root
-from .storage import atomic_write_bytes_if_absent, strict_json_loads
+from .state_scope import HOME_FOLDER, HOME_SELECTION, _checked_path, _selected_home, installed_home_choice
+from .storage import atomic_write_bytes_if_absent, atomic_write_json, io_path, strict_json_loads
 
 PIN = "4d33ca4609790dc7e6459f2122f2ee13a66ac91f8c77325318fb10652bc2bbf7"
 PORT = 38767
@@ -136,8 +137,11 @@ def install(root: Path, ip: str, profile: dict) -> Path:
     payload["app"]["data_dir"] = "../data"
     with tempfile.TemporaryDirectory() as staging:
         temp = Path(staging)
-        (temp / "config.json").write_bytes(_encode(payload))
-        settings = load_settings(temp / "config.json")
+        # The portable config uses ../data. Keep every staging write private.
+        source = temp / "config/network-local.json"
+        source.parent.mkdir()
+        source.write_bytes(_encode(payload))
+        settings = load_settings(source)
         registry = MachineRegistry(temp / "machines.json")
         registry.path.write_bytes(_encode(profile["registry"]))
         registry.load()
@@ -164,18 +168,31 @@ def install(root: Path, ip: str, profile: dict) -> Path:
             raise ValueError("Unexpected config sidecar")
         files[config.with_name(config.name + suffix)] = _encode(value)
     files[config] = _encode(payload)  # Publish last so a partial setup cannot launch.
-    for path in files:
-        if path.exists() or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+    # Check logical parents before using the Windows extended spelling for I/O.
+    # A previous interrupted write may have left identical optical evidence.
+    pending = {}
+    root = _checked_path(root)
+    for path, content in files.items():
+        if not _checked_path(path.parent).is_relative_to(root):
+            raise FileExistsError("Invalid Home destination")
+        target = io_path(path)
+        if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+            raise FileExistsError("Invalid Home destination")
+        if target.exists():
+            if (path.is_relative_to(root / "data/calibration_profiles") and target.is_file()
+                    and target.stat().st_size == len(content) and target.read_bytes() == content):
+                continue
             raise FileExistsError("Existing E3 state will not be replaced")
+        pending[target] = content
     created = []
     try:
-        for path, content in files.items():
+        for path, content in pending.items():
             if not atomic_write_bytes_if_absent(path, content):
                 raise FileExistsError("Concurrent Home setup")
             created.append(path)
     except Exception:
         for path in reversed(created):
-            if path.read_bytes() == files[path]:
+            if path.is_file() and path.read_bytes() == pending[path]:
                 path.unlink()
         raise
     return config
@@ -198,6 +215,10 @@ def try_home(address="", *, broadcasts=()) -> tuple[Path | None, str]:
         )
     ):
         return None, ""
+    return _receive(root, address, broadcasts)
+
+
+def _receive(root: Path, address: str, broadcasts) -> tuple[Path | None, str]:
     failure = "Home Pi discovery failed. Check your LAN connection or enter the Pi address."
     try:
         if address:
@@ -211,10 +232,65 @@ def try_home(address="", *, broadcasts=()) -> tuple[Path | None, str]:
                 return None, "No Home Pi answered discovery. Enter its LAN address or retry."
         failure = "Could not retrieve a verified Home profile. Check the Pi address and Home service."
         profile = fetch(ip)
-        failure = "E3 received the Home profile but could not validate or save it. Check calibration and local files."
-        return install(root, ip, profile), ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, failure
+    try:
+        return install(root, ip, profile), ""
+    except OSError as exc:
+        return None, _storage_problem(exc)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, IndexError) as exc:
+        # Never echo arbitrary exceptions: they can include private paths or Pi data.
+        reason = str(exc)
+        if reason in {
+            "The saved optical profile does not match camera settings",
+            "Bed map has the wrong resolution",
+            "Camera reference has the wrong size",
+            "Invalid camera binding",
+            "Lens model has the wrong resolution",
+            "Home requires a solved bed map and its matching observations",
+            "Bed-map points do not match the saved solution",
+            "Bed-map lens, work area or resolution does not match this machine",
+            "Bed map belongs to different camera settings",
+            "Bind this machine to the active optical profile before sharing",
+            "Expected a single matching Home controller and camera",
+            "Unexpected Home calibration file",
+            "Unexpected Home profile field",
+        }:
+            return None, f"Home calibration check failed. {reason}."
+        return None, "Home profile verification failed. Check the saved machine and camera settings on the owner PC."
+
+
+def _storage_problem(exc: OSError) -> str:
+    if isinstance(exc, FileExistsError):
+        return "Home import found conflicting local files. Existing files were kept."
+    code = getattr(exc, "winerror", None)
+    kind = "Windows error" if code else "file error"
+    return f"Home profile received. E3 could not save or stage it ({kind} {code or exc.errno or 'unknown'})."
+
+
+def switch_home(*, broadcasts=()) -> str:
+    """Select a separate Home profile for next start without altering a running machine."""
+    choice = installed_home_choice()
+    if choice is None:
+        return "Open the installed E3 application to select Home."
+    scope, using_home = choice
+    try:
+        marker = _checked_path(scope / HOME_SELECTION)
+        if using_home:
+            marker.unlink(missing_ok=True)
+            return "Restart E3 to return to your previous machine and settings."
+        home = _checked_path(scope / HOME_FOLDER)
+        if not (home / "config/network-local.json").exists():
+            result, error = _receive(home, "", broadcasts)
+            if result is None:
+                return error
+        _selected_home(scope)
+        atomic_write_json(marker, {"schema_version": 1})
+        return "Restart E3 to use Home. The previous setup is kept separately."
+    except OSError as exc:
+        return _storage_problem(exc)
+    except (ValueError, KeyError, TypeError):
+        return "Could not load the separate Home profile. Your existing machine is unchanged."
 
 
 def auto_setup() -> Path | None:

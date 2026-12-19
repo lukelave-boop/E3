@@ -17,6 +17,7 @@ class HomeSyncMonitor(QtCore.QObject):
     """Refresh once before runtime construction. Never swap a live bed map."""
 
     _result = QtCore.Signal(str)
+    _selection = QtCore.Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -39,6 +40,17 @@ class HomeSyncMonitor(QtCore.QObject):
         self._message = self._sync.startup()
 
     def install(self, window: QtWidgets.QMainWindow) -> None:
+        from ..state_scope import installed_home_choice
+
+        choice = installed_home_choice()
+        if self._sync is not None and choice is not None and (choice[1] or not self._sync.enabled):
+            label = "Return to previous setup…" if choice[1] else "Load Home from Pi…"
+            self.setParent(window)
+            self._window = window
+            self._switch_action = window.help_menu.addAction(label)
+            self._switch_action.triggered.connect(lambda: self._switch(window, choice[1]))
+            self._selection.connect(self._selected, QtCore.Qt.ConnectionType.QueuedConnection)
+            window.shutdownStarted.connect(self.stop)
         if self._sync is None or not (self._sync.enabled or self._message):
             return
         self.setParent(window)
@@ -51,6 +63,36 @@ class HomeSyncMonitor(QtCore.QObject):
             window.controller.home_sync_enabled = True
             self._timer.start()
         self._notify()
+
+    def _switch(self, window, current_home):
+        from ..home_setup import switch_home
+        from .first_run import _home_broadcasts
+
+        prompt = ("Return to the previous machine on the next launch?" if current_home else
+                  "Load the Home machine and calibration for the next launch? "
+                  "Your current settings and materials will stay in the previous setup.")
+        buttons = QtWidgets.QMessageBox.StandardButton
+        if QtWidgets.QMessageBox.question(window, "E3 Home", prompt, buttons.Yes | buttons.No, buttons.No) == buttons.Yes:
+            self._switch_action.setEnabled(False)
+            broadcasts = _home_broadcasts()
+            completed = self._selection
+
+            def select():
+                try:
+                    message = switch_home(broadcasts=broadcasts)
+                except Exception:
+                    message = "Home setup could not finish. Reopen E3 to try again."
+                try:
+                    completed.emit(message)
+                except RuntimeError:
+                    pass  # Already closed.
+
+            threading.Thread(target=select, name="E3 Home setup", daemon=True).start()
+
+    def _selected(self, message):
+        if not self._stopped:
+            self._switch_action.setEnabled(True)
+            QtWidgets.QMessageBox.information(self._window, "E3 Home", message)
 
     def stop(self) -> None:
         # Never wait for a network operation during controller shutdown.

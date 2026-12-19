@@ -262,3 +262,26 @@ def test_cold_import_and_manual_setup_use_actual_profile_before_runtime(tmp_path
     assert monitor._sync.enabled
     monitor.stop()
     app.processEvents()
+
+
+def test_installed_unlinked_machine_can_select_home_on_restart(desktop, monkeypatch):
+    from laser_aligner import state_scope
+
+    app, window, config, sync, monitor = desktop
+    monkeypatch.setattr(state_scope, "installed_home_choice", lambda: (config.parent.parent, False))
+    sync.enabled = False
+    monitor.prepare(config)
+    monitor.install(window)
+    assert monitor._switch_action.text() == "Load Home from Pi…"
+    assert not monitor._timer.isActive()
+    captured = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *args: QtWidgets.QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *args: captured.append(args[-1]))
+    monkeypatch.setattr(home_setup, "switch_home", lambda **kwargs: "Restart E3")
+    monitor._switch_action.trigger()
+    until = time.monotonic() + 3
+    while not captured and time.monotonic() < until:
+        app.processEvents()
+        time.sleep(0.005)
+    assert captured == ["Restart E3"]
+    assert not window.controller.home_sync_enabled
