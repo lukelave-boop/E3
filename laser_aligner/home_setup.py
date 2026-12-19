@@ -1,4 +1,4 @@
-"""One-time import from a pinned, locally administered E3 Home node."""
+"""Pinned transport and first-run import for a locally administered E3 Home node."""
 
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ CALIBRATION = {
     "bed_calibration.json",
     "honeycomb_support.json",
     "bed_reference.png",
+    "bed_reference.jpg",
+    "honeycomb_visual_reference.png",
+    "honeycomb_visual_reference.json",
     "base_bed_mapping.json",
     "fine_registration.json",
     "accuracy_validation.json",
@@ -65,6 +68,21 @@ def discover():
 
 
 def fetch(ip):
+    return _exchange(ip, b"E3HOME1\n")
+
+
+def head(ip):
+    return _exchange(ip, b"E3HEAD1\n")
+
+
+def save(ip, payload):
+    encoded = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+    if len(encoded) > LIMIT:
+        raise ValueError("Calibration exceeds Home transfer limit")
+    return _exchange(ip, b"E3SAVE1\n" + len(encoded).to_bytes(4, "big") + encoded)
+
+
+def _exchange(ip, request):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     # Exact DER pin replaces CA validation for this private self-signed node.
@@ -77,7 +95,7 @@ def fetch(ip):
         with context.wrap_socket(raw) as conn:
             if not secrets.compare_digest(hashlib.sha256(conn.getpeercert(True)).hexdigest(), PIN):
                 raise ValueError("Unrecognized Home node")
-            conn.sendall(b"E3HOME1\n")
+            conn.sendall(request)
             end = time.monotonic() + 10
             data = bytearray()
             while len(data) <= LIMIT:
@@ -103,6 +121,10 @@ def install(root: Path, ip: str, profile: dict) -> Path:
 
     config = root / "config/network-local.json"
     machines = root / "data/machines.json"
+    if "revision" in profile:
+        from .home_profile import validate_profile
+
+        validate_profile(profile, ip)
     token = profile["token"]
     if not isinstance(token, str) or not 24 <= len(token.strip()) <= 4096:
         raise ValueError("Invalid Home credential")

@@ -1,9 +1,16 @@
 # Laser Camera Aligner / E3 Positioning System
 
+## Shared calibration on a Home Pi
+
+The [one-time owner setup](docs/HOME_SETUP.md) lets new PCs import the
+configured machine and camera calibration automatically. Existing matching
+PCs check the Pi at startup. **Help > Pi calibration** reports changes or
+conflicts. Restart to load a new map and verify alignment before use.
+
 ## Installing on a new PC
 
-The Windows release opens first-time machine setup when no saved configuration
-exists. Canceling exits without configuring a machine; opening E3 again returns
+If automatic Home setup is unavailable, the Windows release opens first-time
+machine setup when no saved configuration exists. Canceling exits without configuring a machine; opening E3 again returns
 to setup. Once setup finishes, later launches use the saved machine settings.
 See [first launch and package checks](docs/UPDATES.md#first-launch-on-a-new-pc).
 

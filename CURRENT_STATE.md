@@ -1,5 +1,18 @@
 # Current repository state
 
+## Pi calibration synchronization candidate
+
+An opt-in Home node stores versioned optical profiles. A Windows owner helper
+stages the active installed calibration over SSH. Matching clients fetch on
+startup and save stable edits with revision checks. Older installations can
+still use one-time onboarding. See [Home setup](docs/HOME_SETUP.md).
+
+Local Linux verification passed 239 focused tests with one Windows-only skip,
+including offscreen desktop setup and status, simulated two-PC synchronization,
+TLS loopback, rollback and Pi installer staging. Ruff and compilation passed.
+Windows packaging, a live LAN deployment, camera alignment and physical
+operation remain unverified. No hardware commands were issued.
+
 ## Packaged first-launch repair
 
 The release entry point now distinguishes an automatic default template from a

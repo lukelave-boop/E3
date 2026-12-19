@@ -453,6 +453,7 @@ class DesktopController(QtCore.QObject):
     ) -> None:
         super().__init__(parent)
         self.runtime = runtime
+        self.home_sync_enabled = False
         self.thread_pool = QtCore.QThreadPool.globalInstance()
         self._active_tasks = 0
         self._tasks: set[FunctionTask] = set()
@@ -2083,7 +2084,9 @@ class DesktopController(QtCore.QObject):
         settings = self.runtime.settings
         source = settings.source_path
         target = source
-        if source.name != "local.json":
+        if source.name != "local.json" and not (
+            self.home_sync_enabled and source.name == "network-local.json"
+        ):
             target = settings.project_root / "config" / "local.json"
 
         payload: dict[str, Any] = {}

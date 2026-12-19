@@ -1,5 +1,11 @@
 # Roadmap
 
+## Home calibration rollout
+
+Verify owner migration and fresh and configured Windows launches on the
+physical LAN. Check camera alignment, stale edits and history restoration
+with the same machine. See [Home setup](docs/HOME_SETUP.md).
+
 ## First-launch release coverage
 
 Keep the packaged clean-profile setup/cancel/relaunch check in Windows package
