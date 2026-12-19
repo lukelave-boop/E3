@@ -21,6 +21,7 @@ from .storage import atomic_write_bytes_if_absent, atomic_write_json, io_path, s
 
 PIN = "4d33ca4609790dc7e6459f2122f2ee13a66ac91f8c77325318fb10652bc2bbf7"
 PORT = 38767
+NO_HOME = "No Home Pi answered discovery. Enter its LAN address or retry."
 LIMIT = 24 * 1024 * 1024
 NETWORKS = tuple(ipaddress.ip_network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 CALIBRATION = {
@@ -229,7 +230,7 @@ def _receive(root: Path, address: str, broadcasts) -> tuple[Path | None, str]:
         else:
             ip = discover(("255.255.255.255", *broadcasts)) if broadcasts else discover()
             if not ip:
-                return None, "No Home Pi answered discovery. Enter its LAN address or retry."
+                return None, NO_HOME
         failure = "Could not retrieve a verified Home profile. Check the Pi address and Home service."
         profile = fetch(ip)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -268,7 +269,7 @@ def _storage_problem(exc: OSError) -> str:
     return f"Home profile received. E3 could not save or stage it ({kind} {code or exc.errno or 'unknown'})."
 
 
-def switch_home(*, broadcasts=()) -> str:
+def switch_home(*, broadcasts=(), address="") -> str:
     """Select a separate Home profile for next start without altering a running machine."""
     choice = installed_home_choice()
     if choice is None:
@@ -281,7 +282,7 @@ def switch_home(*, broadcasts=()) -> str:
             return "Restart E3 to return to your previous machine and settings."
         home = _checked_path(scope / HOME_FOLDER)
         if not (home / "config/network-local.json").exists():
-            result, error = _receive(home, "", broadcasts)
+            result, error = _receive(home, address, broadcasts)
             if result is None:
                 return error
         _selected_home(scope)

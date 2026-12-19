@@ -2,7 +2,7 @@
 
 ## Home profile installation on Windows
 
-Home imports use private staging and Windows extended paths for long camera identity files. Existing unlinked installations can select a separate Home setup on restart. Empty installed directories can recover without replacing saved data. Local focused tests passed (120 passed, one Windows-only skip), including offscreen Qt, scoped updates, sync, credential and identity checks, and rollback. Changed-file Ruff and compilation passed. Windows packaging and live household import require separate verification. No hardware tests performed.
+Home imports use private staging and Windows extended paths for long camera identity files. Existing unlinked installations can select a separate Home setup on restart. Empty installed directories can recover without replacing saved data. Local focused tests passed (121 passed, one Windows-only skip), including offscreen Qt, scoped updates, sync, credential and identity checks, and rollback. Changed-file Ruff and compilation passed. Windows packaging and live household import require separate verification. No hardware tests performed.
 
 ## First-run Home discovery
 

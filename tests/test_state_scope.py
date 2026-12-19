@@ -479,3 +479,19 @@ def test_frozen_first_launch_repairs_empty_directory_with_stale_pointer(tmp_path
     state_scope.prepare_runtime_state()
     assert (empty / state_scope.SCOPE_MANIFEST).is_file()
     assert deployment.resolve_launch_profile().config_path.name == "default.json"
+
+
+def test_sqlite_snapshot_keeps_logical_uri_under_long_parent(tmp_path):
+    # Exercise a name that needs Windows extended-path I/O but fits SQLite's URI limit.
+    source = tmp_path / "source"
+    nested = source / ("a" * (231 - len(str(source)) - 1))
+    nested.mkdir(parents=True)
+    path = nested / "recipes.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE recipes (name TEXT)")
+        db.execute("INSERT INTO recipes VALUES ('original')")
+        db.commit()
+        target = tmp_path / "target"
+        state_scope._copy_tree(source, target)
+    with sqlite3.connect(target / path.relative_to(source)) as db:
+        assert db.execute("SELECT name FROM recipes").fetchone() == ("original",)

@@ -277,11 +277,19 @@ def test_installed_unlinked_machine_can_select_home_on_restart(desktop, monkeypa
     captured = []
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *args: QtWidgets.QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *args: captured.append(args[-1]))
-    monkeypatch.setattr(home_setup, "switch_home", lambda **kwargs: "Restart E3")
+    attempts = []
+
+    def select(*, address, broadcasts):
+        attempts.append(address)
+        return "Restart E3" if address else home_setup.NO_HOME
+
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *args: ("10.0.0.42", True))
+    monkeypatch.setattr(home_setup, "switch_home", select)
     monitor._switch_action.trigger()
     until = time.monotonic() + 3
     while not captured and time.monotonic() < until:
         app.processEvents()
         time.sleep(0.005)
     assert captured == ["Restart E3"]
+    assert attempts == ["", "10.0.0.42"]
     assert not window.controller.home_sync_enabled

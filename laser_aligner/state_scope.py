@@ -87,28 +87,28 @@ def _snapshot_tree(source: Path, *, root: bool = False) -> dict[str, str]:
 
 
 def _copy_tree(source: Path, destination: Path, *, root: bool = False) -> None:
-    source = io_path(source)
-    destination = io_path(destination)
-    _regular_tree(source)
-    if not source.exists():
+    # SQLite needs a logical file URI, never a Windows extended path URI.
+    src, dst = io_path(source), io_path(destination)
+    _regular_tree(src)
+    if not src.exists():
         return
-    if source.is_dir():
-        destination.mkdir(parents=True, exist_ok=True)
-        for child in source.iterdir():
+    if src.is_dir():
+        dst.mkdir(parents=True, exist_ok=True)
+        for child in src.iterdir():
             if root and child.name in _EXCLUDED_ROOT_NAMES:
                 continue
             # SQLite's consistent backup includes committed WAL content.
             if child.name.endswith((".sqlite-wal", ".sqlite-shm")):
                 continue
-            _copy_tree(child, destination / child.name)
-    elif source.is_file():
-        destination.parent.mkdir(parents=True, exist_ok=True)
+            _copy_tree(source / child.name, destination / child.name)
+    elif src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
         if source.suffix == ".sqlite":
             with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as old:
                 with closing(sqlite3.connect(destination)) as new:
                     old.backup(new)
         else:
-            shutil.copy2(source, destination)
+            shutil.copy2(src, dst)
     else:
         raise StateScopeError(f"State import requires ordinary files: {source}")
 

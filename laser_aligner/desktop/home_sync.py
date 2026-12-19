@@ -65,33 +65,43 @@ class HomeSyncMonitor(QtCore.QObject):
         self._notify()
 
     def _switch(self, window, current_home):
-        from ..home_setup import switch_home
-        from .first_run import _home_broadcasts
-
         prompt = ("Return to the previous machine on the next launch?" if current_home else
                   "Load the Home machine and calibration for the next launch? "
                   "Your current settings and materials will stay in the previous setup.")
         buttons = QtWidgets.QMessageBox.StandardButton
         if QtWidgets.QMessageBox.question(window, "E3 Home", prompt, buttons.Yes | buttons.No, buttons.No) == buttons.Yes:
-            self._switch_action.setEnabled(False)
-            broadcasts = _home_broadcasts()
-            completed = self._selection
+            self._run_switch()
 
-            def select():
-                try:
-                    message = switch_home(broadcasts=broadcasts)
-                except Exception:
-                    message = "Home setup could not finish. Reopen E3 to try again."
-                try:
-                    completed.emit(message)
-                except RuntimeError:
-                    pass  # Already closed.
+    def _run_switch(self, address=""):
+        from ..home_setup import switch_home
+        from .first_run import _home_broadcasts
 
-            threading.Thread(target=select, name="E3 Home setup", daemon=True).start()
+        self._switch_action.setEnabled(False)
+        broadcasts = _home_broadcasts()
+        completed = self._selection
+
+        def select():
+            try:
+                message = switch_home(broadcasts=broadcasts, address=address)
+            except Exception:
+                message = "Home setup could not finish. Reopen E3 to try again."
+            try:
+                completed.emit(message)
+            except RuntimeError:
+                pass  # Already closed.
+
+        threading.Thread(target=select, name="E3 Home setup", daemon=True).start()
 
     def _selected(self, message):
+        from ..home_setup import NO_HOME
+
         if not self._stopped:
             self._switch_action.setEnabled(True)
+            if message == NO_HOME:
+                address, accepted = QtWidgets.QInputDialog.getText(self._window, "E3 Home", NO_HOME)
+                if accepted:
+                    self._run_switch(address.strip())
+                return
             QtWidgets.QMessageBox.information(self._window, "E3 Home", message)
 
     def stop(self) -> None:
