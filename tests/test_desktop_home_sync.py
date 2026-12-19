@@ -50,15 +50,16 @@ def test_home_sync_before_runtime_on_first_run_and_packaged_relaunch(desktop, mo
     _, window, config, sync, monitor = desktop
     events = []
 
-    def provision():
+    def provision(*, broadcasts):
         events.append("setup")
-        return config
+        return config, ""
 
     def refresh():
         events.append("sync")
         return "Loaded Pi calibration."
 
-    monkeypatch.setattr(home_setup, "auto_setup", provision)
+    monkeypatch.setattr(home_setup, "try_home", provision)
+    monkeypatch.setattr(QtWidgets.QWizard, "exec", lambda self: pytest.fail("unexpected setup wizard"))
     sync.startup = refresh
     result = _prepare_runtime_startup(
         config.with_name("default.json") if first_run else config,
