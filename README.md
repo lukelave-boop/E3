@@ -182,6 +182,11 @@ Existing prepared or running programs keep their original motion.
 
 ## Raster surface and verified travel
 
+PCs using the same honeycomb calibration can generate raster jobs even when
+processor rounding affects the last digits of the fitted corners. The job
+keeps the exact verified boundary. If E3 still reports a surface mismatch,
+check the active machine and **Help > Pi calibration** before proceeding.
+
 An explicitly confirmed calibrated surface can now be recorded as a separate
 carriage-travel polygon alongside the existing verified rectangle. This permits
 full-size images when their complete motion fits those verified regions. Records

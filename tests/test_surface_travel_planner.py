@@ -263,6 +263,53 @@ def test_surface_travel_never_authorizes_powered_pixels_outside_surface(tmp_path
         generate(document, travel=verified_travel())
 
 
+def test_same_calibration_on_second_pc_emits_the_exact_verified_boundary(tmp_path):
+    document = image_document(tmp_path)
+    offset = (1.25, -0.5)
+    travel = verified_travel(offset=offset)
+    # Different SVD implementations can return different last bits for the
+    # same four observations. Simulate this without depending on the CI CPU.
+    x, y = CURRENT_FRAME.origin_machine_mm
+    fitted = replace(CURRENT_FRAME, origin_machine_mm=(x + 1e-13, y - 5e-14))
+    assert fitted.corners_machine_mm != travel.surface.beam_polygon_mm
+    original = generate(document, travel=travel, offset=offset)
+    other = generate(document, travel=travel, coordinate_frame=fitted, offset=offset)
+    boundary = program_raster_boundary(other.text.splitlines())
+    assert boundary is not None
+    assert other.engraving_surface_mm == boundary.engraving_polygon_mm == travel.surface.beam_polygon_mm
+    assert boundary == program_raster_boundary(original.text.splitlines())
+    assert powered_moves(other) == powered_moves(original)
+    boundary.require_matches_envelope(travel, offset)
+    # Serialized geometry is still compared exactly, even at this scale.
+    with pytest.raises(SafetyError, match="calibrated engraving surface"):
+        replace(boundary, engraving_polygon_mm=fitted.corners_machine_mm).require_matches_envelope(travel, offset)
+
+
+@pytest.mark.parametrize("change", ["digest", "offset", "unverified", "last_corner", "rotation"])
+def test_cross_pc_roundoff_cannot_hide_a_changed_record(tmp_path, change):
+    document = image_document(tmp_path)
+    travel = verified_travel()
+    x, y = CURRENT_FRAME.origin_machine_mm
+    fitted = replace(CURRENT_FRAME, origin_machine_mm=(x + 1e-13, y))
+    offset = (0.0, 0.0)
+    if change == "digest":
+        fitted = replace(fitted, provenance_digest="e" * 64)
+    elif change == "offset":
+        offset = (1e-13, 0.0)
+    elif change == "unverified":
+        travel = replace(travel, surface=replace(travel.surface, verified=False))
+    else:
+        corners = travel.surface.beam_polygon_mm
+        if change == "last_corner":
+            last_x, last_y = corners[-1]
+            corners = (*corners[:-1], (last_x, last_y + 2e-12))
+        else:
+            corners = corners[1:] + corners[:1]
+        travel = replace(travel, surface=replace(travel.surface, beam_polygon_mm=corners))
+    with pytest.raises(SafetyError, match="(?i)surface"):
+        generate(document, travel=travel, coordinate_frame=fitted, offset=offset)
+
+
 @pytest.mark.parametrize("change", ["digest", "geometry", "offset", "unverified"])
 def test_stale_surface_verification_is_rejected_before_generation(tmp_path, change):
     document = image_document(tmp_path)

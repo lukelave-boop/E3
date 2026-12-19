@@ -1,5 +1,16 @@
 # Current repository state
 
+## Raster generation with shared calibration
+
+The desktop planner handles rounding in a repeated honeycomb fit while keeping
+the exact verified beam polygon in the job. The regression reproduced the
+generation failure on 0.8.68. Local testing passed 529 focused checks including
+offscreen Qt, Home profile handling, planner and travel rejection cases.
+Across four OpenBLAS CPU kernels, all 400 synthetic jobs generated with their
+original verified boundaries. The old comparison rejected 200. Repository
+Ruff and application compilation passed. Windows release checks run in CI.
+The household PCs, camera, controller and laser have not been tested with the fix.
+
 ## Home profile installation on Windows
 
 Home imports use private staging and Windows extended paths for long camera identity files. Existing unlinked installations can select a separate Home setup on restart. Empty installed directories can recover without replacing saved data. Local focused tests passed (121 passed, one Windows-only skip), including offscreen Qt, scoped updates, sync, credential and identity checks, and rollback. Changed-file Ruff and compilation passed. Windows packaging and live household import require separate verification. No hardware tests performed.

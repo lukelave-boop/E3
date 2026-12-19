@@ -1,5 +1,11 @@
 # Roadmap
 
+## Raster generation across PCs
+
+Offline tests cover rounding differences between processors using the same
+calibration. Confirm that the same project generates on both Home PCs and
+that their previews match before running the machine.
+
 ## Windows Home profile import
 
 Implemented long-path handling and a reversible Home setup for existing PCs. Live Home network verification remains outstanding.

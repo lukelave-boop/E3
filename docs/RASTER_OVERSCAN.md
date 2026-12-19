@@ -75,6 +75,12 @@ unchanged. Changing the surface, its provenance, the spot offset or its
 confirmation invalidates prepared work; a different calibration cannot silently
 inherit the record. A cloned machine has no inherited travel verification.
 
+When two PCs fit the same measurements, rounding can affect the last digits
+of a corner. Desktop generation uses the recorded beam corners if the frame
+digest matches exactly and every fitted corner is within 1e-12 mm of its
+recorded position. This allowance applies only to reconstructing the fit.
+The saved polygon, travel limits, spot offset checks and Pi checks are unchanged.
+
 ### Prepare a proposal without applying settings
 
 `scripts/prepare_surface_travel_record.py` reads explicitly selected files and

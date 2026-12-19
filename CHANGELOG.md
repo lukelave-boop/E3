@@ -1,5 +1,9 @@
 # Changelog
 
+## Raster generation on a second PC
+
+- Fixed a false surface mismatch when two PCs calculate slightly different last digits from the same honeycomb calibration. Generated jobs retain the exact verified boundary. No Pi update or recalibration is needed for this fix.
+
 ## Windows Home setup repair
 
 - Keep profile checks inside a private temporary directory and support long camera binding paths during installation, synchronization, and upgrades.
