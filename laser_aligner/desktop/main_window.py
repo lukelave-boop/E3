@@ -1054,14 +1054,13 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.layer_profiles_bar = LayerProfilesBar(self)
         self.layer_panel.layout().insertWidget(0, self.layer_profiles_bar)
         self.object_panel = ObjectPanel()
-        parts_button = QtWidgets.QToolButton(self.object_panel)
-        parts_button.setObjectName("assignPartsButton")
-        parts_button.setDefaultAction(self.actions["assign_parts"])
-        parts_button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextOnly)
-        parts_button.setSizePolicy(
+        self.assign_parts_button = QtWidgets.QToolButton(self.object_panel)
+        self.assign_parts_button.setObjectName("assignPartsButton")
+        self.assign_parts_button.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.assign_parts_button.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
         )
-        self.object_panel.layout().insertWidget(0, parts_button)
+        self.object_panel.layout().insertWidget(0, self.assign_parts_button)
         self.transform_panel = TransformPanel()
         self.trace_panel = TracePanel()
         self.template_panel = TemplatePanel()
@@ -1202,6 +1201,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.layer_panel.removeLayerRequested.connect(self.remove_layer)
         self.layer_panel.moveLayerRequested.connect(self.move_layer)
 
+        self.assign_parts_button.setDefaultAction(self.actions["assign_parts"])
         self.object_panel.selectionRequested.connect(self.workspace.select_objects)
         self.object_panel.assignLayerRequested.connect(self.layerChoiceRequested.emit)
         # Editing a tree item executes a history command, whose synchronous
