@@ -142,7 +142,9 @@ class LayerPanel(QtWidgets.QWidget):
         self.layer_combo.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed,
         )
-        self.layer_combo.setToolTip("Assign a cut/layer to the selected objects")
+        self.layer_combo.setToolTip(
+            "Switch between an image and its outline, or assign a compatible layer to the selection."
+        )
         self.layer_combo.setAccessibleName("Operation layer")
         self.rename_button = QtWidgets.QPushButton("Rename…")
         self.rename_button.setToolTip("Rename this shared operation layer")
@@ -3671,6 +3673,8 @@ class ObjectPanel(QtWidgets.QWidget):
                 layer_selector.setToolTip("Assign a cut/layer to this object only")
                 for option in document.layers:
                     layer_selector.addItem(option.name, option.id)
+                    if scene_object.kind is ObjectKind.IMAGE and option.mode != LayerMode.RASTER:
+                        layer_selector.model().item(layer_selector.count() - 1).setEnabled(False)
                 layer_selector.setCurrentIndex(layer_selector.findData(layer.id))
                 layer_selector.activated.connect(
                     lambda index, object_id=scene_object.id, selector=layer_selector: (
@@ -3685,6 +3689,15 @@ class ObjectPanel(QtWidgets.QWidget):
         finally:
             self._updating = False
         self._sync_image_action()
+
+    def focus_layer_selector(self, object_id: str) -> None:
+        for row in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(row)
+            if item.data(0, QtCore.Qt.ItemDataRole.UserRole) == object_id:
+                self.tree.scrollToItem(item)
+                cell = self.tree.itemWidget(item, 1)
+                cell.findChild(QtWidgets.QComboBox, "objectLayerSelector").setFocus()
+                return
 
     def set_selection(self, object_ids: list[str]) -> None:
         wanted = set(object_ids)

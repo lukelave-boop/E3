@@ -14,19 +14,24 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from laser_aligner.config import LaserSettings
 from laser_aligner.desktop.bitmap_parts import BitmapPartsDialog
+from laser_aligner.desktop.image_editor import ImageEditorDialog
 from laser_aligner.desktop.vector_parts import VectorPartsDialog
 from laser_aligner.desktop.workspace import ObjectGraphicsItem
+from laser_aligner.materials import MaterialPreset
 from laser_aligner.project import (
+    JobPreflightContext,
     LayerMode,
+    NativePathGeometry,
     ObjectKind,
     ProjectDocument,
     SceneObject,
+    build_job_preflight_report,
     generate_project_gcode,
     load_project,
     save_project,
 )
 from laser_aligner.project.image_edit import process_image
-from tests.test_desktop_job_async import _dispose, _window
+from tests.test_desktop_job_async import _dispose, _restore_real_job_preflight, _wait_until, _window
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +49,8 @@ def window(app, tmp_path, monkeypatch):
     finally:
         # These tests replace exec(), so Qt never gets the normal modal event
         # loop that disposes child dialogs before their parent is closed.
-        for dialog in (*main.findChildren(VectorPartsDialog), *main.findChildren(BitmapPartsDialog)):
+        for dialog in (*main.findChildren(VectorPartsDialog), *main.findChildren(BitmapPartsDialog),
+                       *main.findChildren(ImageEditorDialog)):
             app.sendPostedEvents(dialog, QtCore.QEvent.Type.DeferredDelete)
         main.workspace.select_objects([])
         _dispose(app, main)
@@ -243,3 +249,155 @@ def test_bitmap_to_saved_mixed_job_one_undo(window, app, tmp_path, monkeypatch, 
     job = generate_project_gcode(restored, LaserSettings())
     assert len(job.layer_summaries) == (2 if outcome == "partial" else 1)
     assert all(not move.laser_on for move in job.plan.moves if move.rapid)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_cut_path_apply_and_cuts_rows_keep_image_and_outline_separate(
+    window, app, tmp_path, monkeypatch, linked,
+):
+    main, errors, _ = window
+    pixels = np.full((96, 128), 255, np.uint8)
+    pixels[20:70, 18:71] = 0
+    pixels[48:75, 93:107] = 0
+    asset = tmp_path / "house.png"
+    asset.write_bytes(cv2.imencode(".png", pixels)[1].tobytes())
+    main.import_image(str(asset))
+    document = main.document
+    image = document.objects[0]
+    original_layer = image.layer_id
+    depth = main.history.depth
+
+    def review(dialog):
+        dialog.workflow.setCurrentIndex(1)
+        contours = NativePathGeometry.from_legacy_polylines([
+            {"points": [[-.4, -.3], [.1, -.3], [.1, .4], [-.4, .4]], "closed": True},
+            {"points": [[.2, -.32], [.4, -.32], [.4, .1], [.2, .1]], "closed": True},
+        ])
+        for path in contours.subpaths:
+            dialog.add_subpath(path)
+        dialog.workflow.setCurrentIndex(2)
+        dialog.vector_checkbox.setChecked(True)
+        dialog.link_checkbox.setChecked(linked)
+        dialog.vector_preview_button.click()
+        dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Apply).click()
+        return dialog.result()
+
+    monkeypatch.setattr(ImageEditorDialog, "exec", review)
+    main.edit_image_for_engraving(image.id)
+    app.processEvents()
+    assert not errors and main.history.depth == depth + 1
+    outline = document.objects[1]
+    cut_layer = document.get_layer(outline.layer_id)
+    assert cut_layer.mode == LayerMode.LINE and not cut_layer.output_enabled and cut_layer.power_percent == 0
+    assert main.workspace.selected_object_ids() == [outline.id]
+    assert main.inspector_tabs.currentWidget().property("panelKey") == "layers"
+    assert main.inspector_tabs.elideMode() == QtCore.Qt.TextElideMode.ElideNone
+    assert main.layer_panel.current_layer_id() == cut_layer.id
+    before = document.to_dict()
+    for target, layer_id in ((image, original_layer), (outline, cut_layer.id)):
+        main.layer_panel.layer_list.setCurrentRow(main.layer_panel.layer_combo.findData(layer_id))
+        app.processEvents()
+        assert main.workspace.selected_object_ids() == [target.id]
+        assert main.layer_panel.current_layer_id() == layer_id
+        assert document.to_dict() == before
+
+    main.history.undo()
+    assert document.objects == [image] and image.layer_id == original_layer
+    main.history.redo()
+    restored = load_project(save_project(document, tmp_path / "outline.e3laser"))
+    raster = restored.get_layer(original_layer)
+    raster.line_interval_mm, raster.overscan_percent = .5, 0
+    cut = restored.get_layer(cut_layer.id)
+    cut.power_percent, cut.output_enabled = 10, True
+    report = build_job_preflight_report(restored, JobPreflightContext(machine_work_area=restored.work_area))
+    assert report.ready, report.findings
+    job = generate_project_gcode(restored, LaserSettings())
+    assert len(job.layer_summaries) == 2
+    assert not any(move.rapid and move.laser_on for move in job.plan.moves)
+
+
+def test_generate_guides_repair_of_an_existing_image_on_line_without_changing_output(
+    window, app, tmp_path, monkeypatch,
+):
+    from laser_aligner.desktop.job_preflight import JobPreflightDialog
+    from tests.test_image_editor_raster_travel import travel
+
+    main, errors, _ = window
+    _restore_real_job_preflight(monkeypatch)
+    # Offline fixture for the separate travel gate used by desktop generation.
+    main.runtime.settings.machine.raster_travel_envelope = travel()
+    area = QtCore.QRect(10, 20, 911, 464)
+    monkeypatch.setattr(JobPreflightDialog, "_available_geometry", lambda self: area)
+    pixels = np.full((48, 64), 255, np.uint8)
+    pixels[12:32, 24:40] = 0
+    asset = tmp_path / "house.png"
+    asset.write_bytes(cv2.imencode(".png", pixels)[1].tobytes())
+    main.import_image(str(asset))
+    document = main.document
+    image = document.objects[0]
+    raster = document.get_layer(image.layer_id)
+    raster.line_interval_mm = .5
+    line = next(layer for layer in document.layers if layer.mode == LayerMode.LINE)
+    line.output_enabled = True
+    # Reproduce a project saved after the old Cuts row click.
+    document.assign_layer([image.id], line.id)
+    main._refresh_document()
+    main.workspace.select_objects([])
+    before = document.to_dict()
+    main.generate_toolpath()
+    _wait_until(app, lambda: main._job_preflight_dialog is not None or errors)
+    assert not errors
+    dialog = main._job_preflight_dialog
+    assert area.contains(dialog.frameGeometry())
+    assert dialog.cancel_button.isVisible() and not dialog.continue_button.isEnabled()
+    assert dialog.preflight_view.selected_finding().code == "object.unsupported_layer_mode"
+    assert "Raster" in dialog.preflight_view.resolution_steps_label.text()
+    dialog.preflight_view.navigation_button.click()
+    app.processEvents()
+    assert main.inspector_tabs.currentWidget().property("panelKey") == "objects"
+    assert main.workspace.selected_object_ids() == [image.id]
+    assert document.to_dict() == before and main.last_job is None
+    combo = main.object_panel.tree.findChild(QtWidgets.QComboBox, "objectLayerSelector")
+    assert not combo.model().item(combo.findData(line.id)).isEnabled()
+    combo.setCurrentIndex(combo.findData(raster.id))
+    combo.activated.emit(combo.currentIndex())
+    app.processEvents()
+    assert image.layer_id == raster.id
+    assert document.to_dict()["layers"] == before["layers"]
+    main.generate_toolpath()
+    _wait_until(app, lambda: main._job_preview_dialog is not None or errors, timeout=15)
+    assert not errors
+    assert main.last_job is not None and main.last_job_preflight_report.ready
+    main._job_preview_dialog.close()
+
+
+@pytest.mark.parametrize("mode", [LayerMode.LINE, LayerMode.FILL])
+def test_incompatible_cuts_assignment_and_shared_mode_change_preserve_raster(
+    window, app, tmp_path, mode,
+):
+    main, errors, notices = window
+    asset = tmp_path / "art.png"
+    asset.write_bytes(cv2.imencode(".png", np.zeros((12, 16), np.uint8))[1].tobytes())
+    main.import_image(str(asset))
+    document = main.document
+    image = document.objects[0]
+    target = document.add_layer(mode=mode)
+    shape = SceneObject.rectangle(image.layer_id)
+    document.add_object(shape)
+    main._refresh_document([image.id, shape.id])
+    before = document.to_dict()
+    depth = main.history.depth
+    main.layer_panel.layer_list.setCurrentRow(main.layer_panel.layer_combo.findData(target.id))
+    app.processEvents()
+    assert "Raster" in notices[-1]
+    assert document.to_dict() == before and main.history.depth == depth
+    main.workspace.select_objects([image.id])
+    operations = main.layer_panel.mode_combo
+    operations.setCurrentIndex(operations.findData(mode.value))
+    app.processEvents()
+    assert operations.currentData() == LayerMode.RASTER.value
+    assert document.to_dict() == before and main.history.depth == depth
+    main.apply_material_preset(MaterialPreset(material="Test", name="Incompatible", mode=mode))
+    assert "Raster recipe" in notices[-1]
+    assert document.to_dict() == before and main.history.depth == depth
+    assert not errors

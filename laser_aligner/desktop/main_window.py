@@ -397,9 +397,30 @@ class LayerPaletteBar(QtWidgets.QWidget):
         self._scroll.horizontalScrollBar().setValue(0)
 
 
+def _image_layer_targets(objects: dict[str, SceneObject], selected: list[str], layer_id: str) -> list[str]:
+    """Find the members on a clicked layer when browsing one image and its paths."""
+    def source_id(obj: SceneObject) -> str:
+        # An outline retains its source ID even with linked movement turned off.
+        return obj.metadata.get("image_outline", {}).get("source_id", obj.id)
+
+    sources = {source_id(objects[key]) for key in selected if key in objects}
+    if len(sources) != 1:
+        return []
+    source = objects.get(next(iter(sources)))
+    if source is None or source.kind is not ObjectKind.IMAGE:
+        return []
+    return [obj.id for obj in objects.values() if obj.layer_id == layer_id and source_id(obj) == source.id]
+
+
+def _incompatible_image_mode(document: ProjectDocument, layer: OperationLayer, new_mode: LayerMode) -> bool:
+    return new_mode != layer.mode and new_mode != LayerMode.RASTER and any(
+        obj.layer_id == layer.id and obj.kind is ObjectKind.IMAGE for obj in document.objects
+    )
+
+
 class E3MainWindow(QtWidgets.QMainWindow):
     shutdownStarted = QtCore.Signal(float)
-    layerChoiceRequested = QtCore.Signal(list, str)
+    layerChoiceRequested = QtCore.Signal(list, str, bool)
 
     def __init__(
         self,
@@ -1204,7 +1225,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
 
         self.assign_parts_button.setDefaultAction(self.actions["assign_parts"])
         self.object_panel.selectionRequested.connect(self.workspace.select_objects)
-        self.object_panel.assignLayerRequested.connect(self.layerChoiceRequested.emit)
+        self.object_panel.assignLayerRequested.connect(
+            lambda ids, layer_id: self.layerChoiceRequested.emit(ids, layer_id, False)
+        )
         # Editing a tree item executes a history command, whose synchronous
         # refresh rebuilds this same tree.  Queue the edit until Qt has returned
         # from QTreeWidget::itemChanged so the emitting item is never deleted
@@ -1582,9 +1605,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
     def _queue_layer_choice(self, layer_id: str) -> None:
         # Capture the selection now, but let the native tree/button signal
         # return before history refresh rebuilds its widgets.
-        self.layerChoiceRequested.emit(self.workspace.selected_object_ids(), layer_id)
+        self.layerChoiceRequested.emit(self.workspace.selected_object_ids(), layer_id, True)
 
-    def _apply_layer_choice(self, selected: list[str], layer_id: str) -> None:
+    def _apply_layer_choice(self, selected: list[str], layer_id: str, from_cuts: bool) -> None:
         self._commit_project_numeric_edit()
         if layer_id not in {layer.id for layer in self.document.layers}:
             return
@@ -1595,9 +1618,13 @@ class E3MainWindow(QtWidgets.QMainWindow):
             for object_id in selected
             if object_id in known and known[object_id].layer_id != layer_id
         ]
-        if changed:
+        if not changed:
+            return
+        if from_cuts and (related := _image_layer_targets(known, selected, layer_id)):
+            self.workspace.select_objects(related)
+            return
+        if self._assign_layer(changed, layer_id):
             layer = self.document.get_layer(layer_id)
-            self._assign_layer(changed, layer_id)
             self.show_notice(
                 f"Assigned {len(changed)} selected object"
                 f"{'s' if len(changed) != 1 else ''} to {layer.name}"
@@ -1619,6 +1646,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
             )
             return
         layer = self.document.get_layer(self.active_layer_id)
+        if _incompatible_image_mode(self.document, layer, preset.mode):
+            self.show_notice("This layer contains an image. Choose a Raster recipe or select the outline first.")
+            return
         replacement = preset.apply_to_layer(
             layer,
             machine_profile_id=machine_profile_id,
@@ -1654,8 +1684,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.history.execute(AddLayerCommand(self.document, layer))
         self.active_layer_id = layer.id
         self._refresh_document()
-        if selected:
-            self._assign_layer(selected, layer.id)
+        if selected and self._assign_layer(selected, layer.id):
             self.show_notice(
                 f"Created {layer.name} and assigned {len(selected)} selected object"
                 f"{'s' if len(selected) != 1 else ''}"
@@ -1721,6 +1750,10 @@ class E3MainWindow(QtWidgets.QMainWindow):
         payload["mode"] = str(changes.get("mode", payload["mode"]))
         replacement = OperationLayer.from_dict(payload)
         if replacement.to_dict() == layer.to_dict():
+            return
+        if _incompatible_image_mode(self.document, layer, replacement.mode):
+            self.layer_panel.set_document(self.document, layer_id)
+            self.show_notice("This layer contains an image. Keep it on Raster and select its outline for Line.")
             return
         self.history.execute(
             UpdateLayerCommand(
@@ -2009,9 +2042,18 @@ class E3MainWindow(QtWidgets.QMainWindow):
         )
         self.workspace.select_objects([object_id])
 
-    def _assign_layer(self, object_ids: list[str], layer_id: str) -> None:
+    def _assign_layer(self, object_ids: list[str], layer_id: str) -> bool:
+        if self.document.get_layer(layer_id).mode != LayerMode.RASTER:
+            requested = set(object_ids)
+            if any(obj.id in requested and obj.kind is ObjectKind.IMAGE for obj in self.document.objects):
+                # Reject the whole assignment, including mixed selections. Restore
+                # the pickers to the actual layers without touching undo history.
+                self._refresh_document(self.workspace.selected_object_ids())
+                self.show_notice("Images need a Raster layer. Select the outline in Objects to assign a Line layer.")
+                return False
         self.history.execute(AssignLayerCommand(self.document, object_ids, layer_id))
         self.workspace.select_objects(object_ids)
+        return True
 
     def fit_selected_arc(self) -> None:
         """Preview a selected edge; the ordinary shape command owns the commit."""
@@ -2630,7 +2672,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
                     self.document, object_id, source.transform, geometry,
                     description="Edit image for engraving",
                 ))
-            selected_id = object_id
+            outline_command = None
             if parts:
                 if dialog.vector_outline is None or not commands:
                     raise ValueError("Choose at least one mark to convert to Vector.")
@@ -2639,18 +2681,17 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 outline_command = AddOutlineCommand(
                     document, object_id, dialog.vector_outline, include_holes=not dialog.outside_only.isChecked()
                 )
-                commands.append(outline_command)
-                if hide_source:
-                    selected_id = outline_command.item.id
             elif dialog.create_vector:
                 outline = offset_outline(
                     dialog.vector_outline, source.transform.width_mm, source.transform.height_mm,
                     dialog.offset_mm, include_holes=dialog.include_holes,
                 )
-                commands.append(AddOutlineCommand(
+                outline_command = AddOutlineCommand(
                     self.document, object_id, outline, linked=dialog.link_vector,
                     offset_mm=dialog.offset_mm, include_holes=dialog.include_holes,
-                ))
+                )
+            if outline_command is not None:
+                commands.append(outline_command)
             if not commands:
                 return
 
@@ -2671,9 +2712,12 @@ class E3MainWindow(QtWidgets.QMainWindow):
 
             description = "Assign Raster and Vector parts" if parts else "Edit image for engraving"
             self.history.execute(FunctionalCommand(description, redo, undo))
-            self.workspace.select_objects([selected_id])
-            if parts:
-                self.show_notice("Vector outline added. Review it in Cuts. Output is off and power is 0%.")
+            if outline_command is None:
+                self.workspace.select_objects([object_id])
+            else:
+                self.workspace.select_objects([outline_command.item.id])
+                self.inspector_tabs.select_panel("layers")
+                self.show_notice("Outline selected in Cuts. Output is off and power is 0%.")
         except Exception as exc:
             self.show_error(f"Could not apply image edits: {exc}")
         finally:
@@ -3335,6 +3379,19 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if dialog is not self._job_preflight_dialog:
             return
         target_id = str(target).strip()
+        finding = dialog.preflight_view.selected_finding()
+        if target_id == "objects.image_layer":
+            if (finding is None or finding.code != "object.unsupported_layer_mode"
+                    or finding.navigation_target != target_id):
+                return
+            image_id = finding.context.get("object_id")
+            if not any(obj.id == image_id and obj.kind is ObjectKind.IMAGE for obj in self.document.objects):
+                return
+            dialog.close()
+            self.inspector_tabs.select_panel("objects")
+            self.workspace.select_objects([image_id])
+            self.object_panel.focus_layer_selector(image_id)
+            return
         setup_tabs = {
             "machine_setup.camera": 0,
             "machine_setup.lens": 1,
@@ -3346,7 +3403,6 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if target_id not in setup_tabs and target_id != "machine_manager":
             return
 
-        finding = dialog.preflight_view.selected_finding()
         dialog.close()
         if target_id == "machine_manager":
             finding_code = str(getattr(finding, "code", ""))

@@ -5,6 +5,7 @@ from heapq import nsmallest
 
 from ..project.job_preflight import JobPreflightReport
 from .columns import configure_resizable_columns
+from .dialogs import WorkAreaDialog
 from .qt import require_qt
 
 QtCore, _QtGui, QtWidgets = require_qt()
@@ -342,7 +343,7 @@ class JobPreflightView(QtWidgets.QWidget):
         return self.report.findings[finding_index]
 
 
-class JobPreflightDialog(QtWidgets.QDialog):
+class JobPreflightDialog(WorkAreaDialog):
     """Standalone preflight gate, primarily used to explain blocked jobs."""
 
     navigationRequested = QtCore.Signal(str)
@@ -352,20 +353,22 @@ class JobPreflightDialog(QtWidgets.QDialog):
         report: JobPreflightReport,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, 1040, 620)
         self.report = report
 
         self.setWindowTitle("Job preflight review")
-        self.setMinimumSize(780, 480)
-        self.resize(1040, 620)
         self.setSizeGripEnabled(True)
 
         layout = QtWidgets.QVBoxLayout(self)
         self.preflight_view = JobPreflightView(report, self)
+        self.preflight_view.findings_tree.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Ignored,
+        )
+        self.preflight_view.findings_tree.setMinimumHeight(90)
         self.preflight_view.navigationRequested.connect(
             self.navigationRequested.emit
         )
-        layout.addWidget(self.preflight_view, 1)
+        layout.addWidget(self.scrollable_body(self.preflight_view), 1)
 
         self.findings_tree = self.preflight_view.findings_tree
         self.status_label = self.preflight_view.status_label

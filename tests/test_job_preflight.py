@@ -1341,6 +1341,10 @@ def test_finding_codes_and_order_are_stable_for_known_unsupported_content() -> N
         "geometry.complex_bounds_deferred",
         "planner.exact_checks_deferred",
     )
+    blocker = first.findings[0]
+    assert first.has_blockers and blocker.navigation_target == "objects.image_layer"
+    assert blocker.context["object_id"] == document.objects[0].id
+    assert "Raster" in blocker.resolution_steps[0] and "Line" in blocker.resolution_steps[0]
 
 
 def test_fill_preflight_rejects_an_open_native_cubic_path() -> None:

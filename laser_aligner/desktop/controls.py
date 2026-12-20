@@ -258,7 +258,8 @@ class InspectorTabs(QtWidgets.QTabWidget):
         self.setDocumentMode(True)
         self.setTabPosition(QtWidgets.QTabWidget.TabPosition.North)
         self.setMovable(False)
-        self.setElideMode(QtCore.Qt.TextElideMode.ElideRight)
+        # Scroll to whole tab names instead of shortening even "Cuts" to "C…".
+        self.setElideMode(QtCore.Qt.TextElideMode.ElideNone)
         self.setUsesScrollButtons(True)
         self.tabBar().setObjectName("inspectorTabBar")
         self.tabBar().setExpanding(False)

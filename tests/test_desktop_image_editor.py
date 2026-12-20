@@ -677,3 +677,55 @@ def test_workflow_is_scrollable_and_apply_remains_visible_in_small_window(app, s
             _dispose_editor(dialog, app)
         if font_id >= 0:
             QtGui.QFontDatabase.removeApplicationFont(font_id)
+
+
+@pytest.mark.parametrize("width,height", [(1366, 720), (1093, 566), (911, 464), (800, 552), (640, 420)])
+def test_editor_opens_with_footer_inside_work_area_without_manual_resize(
+    app, source, monkeypatch, width, height,
+):
+    from laser_aligner.desktop.theme import DARK_STYLESHEET
+
+    area = QtCore.QRect(-width, 40, width, height)
+    monkeypatch.setattr(ImageEditorDialog, "_available_geometry", lambda self: area)
+    dialog = ImageEditorDialog(source[1], {}, 64, 48)
+    dialog.setStyleSheet(DARK_STYLESHEET)
+    try:
+        dialog.show()
+        for index in range(3):
+            dialog.workflow.setCurrentIndex(index)
+            if index == 2:
+                dialog.add_subpath(_subject_path().subpaths[0])
+                dialog.vector_checkbox.setChecked(True)
+                dialog.vector_preview_button.click()
+                assert dialog.vector_outline is not None
+            app.processEvents()
+            app.processEvents()
+            assert area.contains(dialog.frameGeometry())
+            assert dialog.view.mapToScene(dialog.view.viewport().rect()).boundingRect().contains(dialog.view.sceneRect())
+            for role in (QtWidgets.QDialogButtonBox.StandardButton.Apply, QtWidgets.QDialogButtonBox.StandardButton.Cancel):
+                button = dialog.buttons.button(role)
+                assert button.isVisible() and button.isEnabled()
+                assert area.contains(QtCore.QRect(button.mapToGlobal(QtCore.QPoint()), button.size()))
+                assert button.visibleRegion().contains(button.rect().center())
+    finally:
+        _dispose_editor(dialog, app)
+
+
+def test_editor_follows_work_area_changes_and_respects_manual_zoom(app, source, monkeypatch):
+    area = QtCore.QRect(0, 0, 1600, 1000)
+    monkeypatch.setattr(ImageEditorDialog, "_available_geometry", lambda self: area)
+    dialog = ImageEditorDialog(source[1], {}, 64, 48)
+    try:
+        dialog.show()
+        app.processEvents()
+        dialog.view.actual_size()
+        area = QtCore.QRect(100, 48, 900, 540)
+        dialog._fit_work_area()
+        app.processEvents()
+        app.processEvents()
+        assert area.contains(dialog.frameGeometry())
+        assert dialog.view.transform().m11() == 1
+        dialog.fit()
+        assert dialog.view.mapToScene(dialog.view.viewport().rect()).boundingRect().contains(dialog.view.sceneRect())
+    finally:
+        _dispose_editor(dialog, app)
