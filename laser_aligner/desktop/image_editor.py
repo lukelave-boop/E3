@@ -28,6 +28,7 @@ from ..project.path_geometry import (
     split_cubic,
 )
 from ..project.raster_asset import RasterAssetPayload, decode_raster_payload_planes
+from .dialogs import WorkAreaDialog
 from .image_processing import grayscale_image, verify_edit_source
 from .qt import require_qt
 
@@ -81,7 +82,8 @@ class ImageEditView(QtWidgets.QGraphicsView):
         self.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         self.setTransformationAnchor(QtWidgets.QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setMouseTracking(True)
-        self.setMinimumSize(320, 300)
+        self.setMinimumSize(240, 140)
+        self.auto_fit = True
         self.tool = "nodes"
         self.points = []
         self.pen_handles = []
@@ -94,6 +96,11 @@ class ImageEditView(QtWidgets.QGraphicsView):
         self.drag_original = None
         self.drag_origin = None
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+
+    def sizeHint(self):
+        # Let the preview stretch into the available space. Its native image
+        # dimensions must never force the tools or status text off screen.
+        return self.minimumSize()
 
     def mapped(self, point):
         return QtCore.QPointF((point[0] + .5) * self.editor.width,
@@ -260,9 +267,20 @@ class ImageEditView(QtWidgets.QGraphicsView):
             painter.drawEllipse(self.cursor_point, radius, radius)
         painter.restore()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.auto_fit:
+            # Wait for layout and scrollbar changes to settle before fitting.
+            self.editor._fit_timer.start(0)
+
+    def actual_size(self):
+        self.auto_fit = False
+        self.resetTransform()
+
     def wheelEvent(self, event):
         factor = 1.25 if event.angleDelta().y() > 0 else .8
         if .02 <= self.transform().m11() * factor <= 64:
+            self.auto_fit = False
             self.scale(factor, factor)
         event.accept()
 
@@ -467,15 +485,14 @@ class ImageEditView(QtWidgets.QGraphicsView):
             super().keyPressEvent(event)
 
 
-class ImageEditorDialog(QtWidgets.QDialog):
+class ImageEditorDialog(WorkAreaDialog):
     """Return a draft image_edit snapshot; caller commits it atomically to history."""
 
     def __init__(self, payload: RasterAssetPayload, geometry: dict, width_mm: float,
                  height_mm: float, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, 1180, 820)
         self.setWindowTitle("Engraving image editor")
         self.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
-        self.resize(1180, 820)
         self.gray, self.source_allowed = decode_raster_payload_planes(payload)
         self.height, self.width = self.gray.shape
         self.original_image = grayscale_image(self.gray)
@@ -499,12 +516,11 @@ class ImageEditorDialog(QtWidgets.QDialog):
         self._offset_preview = None
         self._vector_preview_key = None
         self.preview_count = 0
+        self._fit_timer = QtCore.QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit_if_requested)
         self._build_ui()
         self.refresh_preview()
-        self._initial_fit_timer = QtCore.QTimer(self)
-        self._initial_fit_timer.setSingleShot(True)
-        self._initial_fit_timer.timeout.connect(self.fit)
-        self._initial_fit_timer.start(0)
 
     @property
     def settings(self):
@@ -575,20 +591,25 @@ class ImageEditorDialog(QtWidgets.QDialog):
         layout.addLayout(grid)
 
     def _build_ui(self):
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 12)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 8)
+        content = QtWidgets.QWidget()
+        outer.addWidget(self.scrollable_body(content), 1)
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        title = QtWidgets.QLabel("Prepare your image")
-        title.setObjectName("editorTitle")
-        layout.addWidget(title)
-        self._help("Remove unwanted areas, refine an outline, or create an aligned cut path. "
-                   "Your original image is preserved.", layout)
+        self.title = QtWidgets.QLabel("Prepare your image")
+        self.title.setObjectName("editorTitle")
+        layout.addWidget(self.title)
+        self.intro = self._help("Remove unwanted areas, refine an outline, or create an aligned cut path. "
+                                "Your original image is preserved.", layout)
         body = QtWidgets.QHBoxLayout()
         body.setSpacing(14)
         sidebar = QtWidgets.QFrame()
         sidebar.setObjectName("imageEditorSidebar")
         sidebar.setMinimumWidth(350)
         sidebar.setMaximumWidth(390)
+        sidebar.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Ignored)
         sidebar_layout = QtWidgets.QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         self.workflow = QtWidgets.QTabWidget()
@@ -719,11 +740,10 @@ class ImageEditorDialog(QtWidgets.QDialog):
         outline.addStretch()
 
         vector_page, vector = self._page("Create an aligned cut path",
-                                         "Optional: add a separate vector around the image after reviewing its outline.")
+                                         "The new Line layer starts with output off and power at 0%.")
         self.workflow.addTab(vector_page, "Cut path")
         self.vector_checkbox = QtWidgets.QCheckBox("Create a separate vector")
         vector.addWidget(self.vector_checkbox)
-        self._help("The new layer starts with output off and power 0. Assign a cutting operation after review.", vector)
         self.vector_controls = QtWidgets.QGroupBox("Vector settings")
         vector_layout = QtWidgets.QFormLayout(self.vector_controls)
         self.offset = QtWidgets.QDoubleSpinBox()
@@ -756,19 +776,24 @@ class ImageEditorDialog(QtWidgets.QDialog):
         body.addWidget(sidebar)
         right = QtWidgets.QVBoxLayout()
         right.setSpacing(8)
+        self.preview_tools = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.LeftToRight)
         bar = QtWidgets.QHBoxLayout()
+        self.preview_tools.addLayout(bar)
         self.before = QtWidgets.QPushButton("Show original")
         self.before.setAutoDefault(False)
         self.before.setCheckable(True)
         self.before.setToolTip("Compare the unedited source image with the current draft.")
         bar.addWidget(self.before)
         self._button("Fit", self.fit, bar)
-        self._button("100%", lambda: self.view.resetTransform(), bar)
+        self._button("100%", lambda: self.view.actual_size(), bar)
+        bar.addStretch()
+        bar = QtWidgets.QHBoxLayout()
+        self.preview_tools.addLayout(bar)
         bar.addStretch()
         self.undo_button = self._button("Undo", self.undo, bar)
         self.redo_button = self._button("Redo", self.redo, bar)
         self._button("Reset edits", self.reset_edits, bar)
-        right.addLayout(bar)
+        right.addLayout(self.preview_tools)
         self.preview_state = QtWidgets.QLabel()
         self.preview_state.setObjectName("editorPreviewState")
         self.preview_state.setWordWrap(True)
@@ -805,7 +830,7 @@ class ImageEditorDialog(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).setAutoDefault(False)
         self.buttons.rejected.connect(self.reject)
         footer_layout.addWidget(self.buttons)
-        layout.addWidget(footer)
+        outer.addWidget(footer)
         self.workflow.currentChanged.connect(self._workflow_changed)
         self.before.toggled.connect(self._show_image)
         self.mask_enabled.toggled.connect(lambda value: self._toggle("mask_enabled", value))
@@ -864,8 +889,25 @@ class ImageEditorDialog(QtWidgets.QDialog):
             text = "Draft image · Choose a cleanup tool, or open Outline to create a boundary."
         self.preview_state.setText(text)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        room_for_intro = event.size().height() >= 600
+        self.title.setVisible(room_for_intro)
+        self.intro.setVisible(room_for_intro)
+        self.preview_tools.setDirection(
+            QtWidgets.QBoxLayout.Direction.TopToBottom if event.size().width() < 800
+            else QtWidgets.QBoxLayout.Direction.LeftToRight
+        )
+        self.instructions.setVisible(event.size().height() >= 500)
+        self.view.setToolTip(self.instructions.text() if self.instructions.isHidden() else "")
+
     def fit(self):
-        self.view.fitInView(self.view.sceneRect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+        self.view.auto_fit = True
+        self._fit_if_requested()
+
+    def _fit_if_requested(self):
+        if self.view.auto_fit and not self._closed:
+            self.view.fitInView(self.view.sceneRect(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
 
     def _toggle(self, name, value):
         state = self.settings

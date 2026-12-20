@@ -389,6 +389,15 @@ class _Remediation:
     navigation_label: str
 
 
+_IMAGE_LAYER_REMEDIATION = _Remediation(
+    steps=(
+        "In Objects, choose a Raster layer for the image. Keep its cut outline on a separate Line layer.",
+        "Review both layers in Cuts. Turn off Out for any layer you do not want in the job, then Generate again.",
+    ),
+    navigation_target="objects.image_layer",
+    navigation_label="Show image in Objects",
+)
+
 _HONEYCOMB_FRAME_REMEDIATION = _Remediation(
     steps=(
         "Open Tools → Machine Setup.",
@@ -1635,11 +1644,14 @@ def _build_job_preflight_report(
             )
         )
         if unsupported:
+            image = item.kind is ObjectKind.IMAGE
             add(
                 "object.unsupported_layer_mode",
                 PreflightSeverity.BLOCKER,
-                "Unsupported object and layer combination",
-                f"{layer.mode.value.title()} output is not implemented for {item.name!r}.",
+                "Image needs a Raster layer" if image else "Unsupported object and layer combination",
+                (f"{item.name!r} is on {layer.name!r} ({layer.mode.value.title()}). Choose Raster for the image."
+                 if image else f"{layer.mode.value.title()} output is not implemented for {item.name!r}."),
+                remediation=_IMAGE_LAYER_REMEDIATION if image else None,
                 finding_context={
                     "object_id": item.id,
                     "kind": item.kind.value,

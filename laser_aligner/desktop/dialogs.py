@@ -8,6 +8,61 @@ from .qt import require_qt
 QtCore, _QtGui, QtWidgets = require_qt()
 
 
+class WorkAreaDialog(QtWidgets.QDialog):
+    """Keep dialog actions on the monitor while the contents can scroll."""
+
+    def __init__(self, parent, width: int, height: int):
+        super().__init__(parent)
+        self._work_screen = parent.screen() if parent is not None else self.screen()
+        self._area_connection = self._work_screen.availableGeometryChanged.connect(self._fit_work_area)
+        self._watching_window = False
+        self.resize(QtCore.QSize(width, height).boundedTo(self._client_limit()))
+
+    def _available_geometry(self):
+        return self._work_screen.availableGeometry()
+
+    def _client_limit(self):
+        # Qt reports logical pixels excluding the taskbar. Allow for the native
+        # title bar and borders before the first framed window is available.
+        frame = self.frameGeometry().size() - self.size()
+        reserve = (frame + QtCore.QSize(12, 12)).expandedTo(QtCore.QSize(32, 60))
+        return self._available_geometry().size() - reserve
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._watching_window:
+            self.windowHandle().screenChanged.connect(self._screen_changed)
+            self._watching_window = True
+        self._fit_work_area()
+
+    def _screen_changed(self, screen):
+        if screen is None or screen is self._work_screen:
+            return
+        # A disconnected monitor may already have lost its QScreen object.
+        QtCore.QObject.disconnect(self._area_connection)
+        self._work_screen = screen
+        self._area_connection = screen.availableGeometryChanged.connect(self._fit_work_area)
+        self._fit_work_area()
+
+    def _fit_work_area(self):
+        if self.isMaximized():
+            return
+        self.resize(self.size().boundedTo(self._client_limit()))
+        area = self._available_geometry()
+        frame = self.frameGeometry()
+        if not area.contains(frame):
+            frame.moveCenter(area.center())
+            self.move(frame.topLeft())
+
+    @staticmethod
+    def scrollable_body(content):
+        scroll = QtWidgets.QScrollArea()
+        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(content)
+        return scroll
+
+
 class ConfirmationButtonColorFilter(QtCore.QObject):
     """Tag dialog answers by their Qt role, independently of the default button."""
 
@@ -91,4 +146,4 @@ def install_modal_dialog_first_paint_fix(application: Any) -> ModalDialogFirstPa
     return event_filter
 
 
-__all__ = ["ModalDialogFirstPaintFilter", "install_modal_dialog_first_paint_fix"]
+__all__ = ["ModalDialogFirstPaintFilter", "WorkAreaDialog", "install_modal_dialog_first_paint_fix"]
