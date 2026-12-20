@@ -30,6 +30,7 @@ from ..vision.object_trace import (
     sample_color,
 )
 from ..vision.template_alignment import TemplateAlignment, rank_templates
+from .camera_state import camera_feed_state
 from .machine_state import (
     controller_node_boot_id,
     controller_session_generation,
@@ -1252,12 +1253,7 @@ class DesktopController(QtCore.QObject):
         if not self.runtime.running or self._camera_reconnect_in_flight:
             return
         status = self.runtime.context.camera.status()
-        needs_reconnect = bool(
-            not status.connected
-            or status.frames_read <= 0
-            or status.last_error
-        )
-        if not needs_reconnect:
+        if camera_feed_state(status) == "online":
             self.refresh_camera_image()
             return
         self._camera_source_generation += 1
@@ -1627,11 +1623,7 @@ class DesktopController(QtCore.QObject):
             return
         self._camera_mapping_latched = latch
         camera_status = self.runtime.context.camera.status()
-        camera_online = bool(
-            camera_status.connected
-            and camera_status.frames_read > 0
-            and not camera_status.last_error
-        )
+        camera_online = camera_feed_state(camera_status) == "online"
         self.cameraMappingRequired.emit(
             {
                 "state": state,
@@ -1688,9 +1680,7 @@ class DesktopController(QtCore.QObject):
             return
         try:
             status = self.runtime.context.camera.status()
-            camera_online = bool(
-                status.connected and status.frames_read > 0 and not status.last_error
-            )
+            camera_online = camera_feed_state(status) == "online"
         except Exception:
             camera_online = False
         if camera_online:

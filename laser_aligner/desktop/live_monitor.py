@@ -5,6 +5,7 @@ import time
 from collections import deque
 from typing import Any
 
+from .camera_state import STALE_SECONDS, frame_age_seconds
 from .controller import image_to_qimage
 from .qt import require_qt
 
@@ -197,6 +198,11 @@ class LiveMonitorWindow(QtWidgets.QWidget):
         self.camera = camera
         self._worker: _MonitorThread | None = None
         self._frame_times: deque[float] = deque(maxlen=60)
+        self._frame_time: float | None = None
+        self._started_at = 0.0
+        self._age_timer = QtCore.QTimer(self)
+        self._age_timer.setInterval(100)
+        self._age_timer.timeout.connect(self._check_age)
         self.setWindowTitle("Raw Live Monitor — no machine authority")
         self.resize(960, 600)
         layout = QtWidgets.QVBoxLayout(self)
@@ -209,6 +215,7 @@ class LiveMonitorWindow(QtWidgets.QWidget):
             self.rate.addItem(f"{fps} fps", fps)
         self.rate.setCurrentIndex(self.rate.findData(10))
         self.status_label = QtWidgets.QLabel("STOPPED · raw / uncorrected")
+        self.status_label.setWordWrap(True)
         controls.addWidget(self.start_button)
         controls.addWidget(self.stop_button)
         controls.addWidget(QtWidgets.QLabel("Target"))
@@ -217,6 +224,7 @@ class LiveMonitorWindow(QtWidgets.QWidget):
         layout.addLayout(controls)
         self.image_label = QtWidgets.QLabel("Start the raw monitor to watch the camera area.")
         self.image_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.image_label.setWordWrap(True)
         self.image_label.setMinimumSize(320, 180)
         self.image_label.setStyleSheet("background: #101010; color: #dddddd;")
         self.image_label.installEventFilter(self)
@@ -254,23 +262,59 @@ class LiveMonitorWindow(QtWidgets.QWidget):
         self.stop_button.setEnabled(True)
         self.rate.setEnabled(False)
         self.status_label.setText("CONNECTING · raw / uncorrected")
+        self.image_label.setText("Waiting for the camera…")
+        self._frame_time = None
+        self._started_at = time.monotonic()
+        self._age_timer.start()
         worker.start()
 
     def stop_monitor(self) -> None:
         worker = self._worker
         if worker is not None:
+            self._age_timer.stop()
             worker.stop()
-        self.status_label.setText("STOPPING · raw / uncorrected")
+            self.status_label.setText("STOPPING · raw / uncorrected")
+            self.image_label.setText("Monitor stopping…")
+
+    def _check_age(self) -> bool:
+        """Expire the displayed image even while the socket is silently retrying."""
+        since = self._frame_time if self._frame_time is not None else self._started_at
+        age = time.monotonic() - since
+        if age < STALE_SECONDS:
+            return False
+        self._frame_times.clear()
+        minutes, seconds = divmod(int(age), 60)
+        elapsed = f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
+        self.status_label.setText(
+            f"STALE · Last frame {elapsed} old" if self._frame_time is not None
+            else f"WAITING · No frames received in {elapsed}"
+        )
+        self.image_label.setText(
+            "No live image. Waiting for a fresh frame.\n"
+            "If the camera stays frozen, use Tools → Refresh camera (F5) in E3."
+        )
+        return True
 
     @QtCore.Slot()
     def _frame_available(self) -> None:
         worker = self._worker
+        if self.sender() is not None and (
+            self.sender() is not worker or not self._age_timer.isActive()
+        ):
+            return
         payload = None if worker is None else worker.take_latest()
         if payload is None:
             return
+        now = time.monotonic()
+        age = frame_age_seconds(payload.get("frame_age_seconds"))
+        received = payload.get("received_monotonic")
+        # The Pi supplies a duration. Only the time since receipt uses the PC clock.
+        received_at = now if received is None else min(now, received)
+        self._frame_time = received_at - (age or 0.0)
+        if self._check_age():
+            return
         pixmap = QtGui.QPixmap.fromImage(payload["prepared_image"])
         self.image_label.setPixmap(pixmap)
-        now = time.monotonic()
         self._frame_times.append(now)
         while self._frame_times and now - self._frame_times[0] > 2.0:
             self._frame_times.popleft()
@@ -279,24 +323,28 @@ class LiveMonitorWindow(QtWidgets.QWidget):
             if len(self._frame_times) > 1 and self._frame_times[-1] > self._frame_times[0]
             else 0.0
         )
-        age = payload.get("frame_age_seconds")
-        age_text = f"{float(age) * 1000:.0f} ms" if age is not None else "—"
+        age_text = f"{age * 1000:.0f} ms" if age is not None else "—"
         capture = payload.get("capture_fps")
         capture_text = f"{float(capture):.1f}" if capture is not None else "—"
         network_fps = float(payload.get("network_fps") or 0.0)
         source_mode = str(payload.get("source_mode", "transcoded")).upper().replace("_", " ")
+        state = "ONLINE" if age is not None else "AGE UNKNOWN"
         self.status_label.setText(
-            f"ONLINE · {payload['width']}×{payload['height']} · {source_mode} · raw"
+            f"{state} · {payload['width']}×{payload['height']} · {source_mode} · raw"
             f" · Capture {capture_text} fps · Network {network_fps:.1f} fps"
             f" · Display {display_fps:.1f} fps · Age {age_text}"
         )
 
     @QtCore.Slot(str)
     def _failed(self, message: str) -> None:
+        self._age_timer.stop()
+        self.image_label.setText("Camera unavailable")
         self.status_label.setText(f"OFFLINE · {message}")
 
     @QtCore.Slot()
     def _finished(self) -> None:
+        self._age_timer.stop()
+        self._frame_time = None
         worker = self._worker
         self._worker = None
         if worker is not None:
@@ -305,12 +353,13 @@ class LiveMonitorWindow(QtWidgets.QWidget):
         self.stop_button.setEnabled(False)
         self.rate.setEnabled(True)
         if not self.status_label.text().startswith("OFFLINE"):
+            self.image_label.setText("Monitor stopped")
             self.status_label.setText("STOPPED · raw / uncorrected")
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
         worker = self._worker
         if worker is not None:
-            worker.stop()
+            self.stop_monitor()
             worker.wait(2500)
         super().closeEvent(event)
 

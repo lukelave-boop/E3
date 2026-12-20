@@ -121,6 +121,7 @@ from ..vision.trace_orientation import (
     trace_rotation_transform,
 )
 from .arc_fit_dialog import ArcFitDialog
+from .camera_state import camera_feed_state
 from .context_bar import ContextPropertyBar
 from .controller import (
     DESKTOP_SHUTDOWN_TIMEOUT_SECONDS,
@@ -6580,7 +6581,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             manager_dialog.set_running_status(self._machine_status)
         self._sync_job_preview_machine_gate()
         if state == "running":
-            camera_state = "camera online" if camera and camera.get("connected") else "camera offline"
+            camera_state = f"camera {camera_feed_state(camera)}"
             machine_job = (machine or {}).get("job") or {}
             if (
                 machine_job.get("running")
