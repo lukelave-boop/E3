@@ -14,6 +14,7 @@ from ..project import (
     Transform,
 )
 from ..units import parse_to_mm
+from .camera_state import camera_feed_state
 from .columns import configure_resizable_columns
 from .controls import AxisPositionReadout, MeasurementSpinBox, NumericDoubleSpinBox, NumericSpinBox
 from .machine_state import ControllerUiState, project_machine_state
@@ -1306,14 +1307,19 @@ class CameraPanel(QtWidgets.QWidget):
             return
         connected = bool(status.get("connected", False))
         self._camera_connected = connected
-        if connected:
+        state = camera_feed_state(status)
+        if state == "stale":
+            self.state_label.setText("Stale camera image\nUse Refresh camera (F5)")
+        elif state == "waiting":
+            self.state_label.setText("Waiting for a camera frame")
+        elif state == "online":
             self.state_label.setText(
                 f"Online · {status.get('width', 0)} × {status.get('height', 0)} · "
                 f"{status.get('fps', 0)} fps\n{status.get('device', '')}"
             )
         else:
             self.state_label.setText(
-                f"Offline\n{status.get('last_error') or status.get('device', '')}"
+                f"{state.capitalize()}\n{status.get('last_error') or status.get('device', '')}"
             )
         self._update_focus_enabled()
 

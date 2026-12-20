@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -179,6 +180,81 @@ def test_monitor_worker_receive_fps_counts_replaced_payloads() -> None:
     assert latest is not None
     assert latest["sequence"] == 3
     assert latest["network_fps"] == pytest.approx(10.0)
+
+
+def test_raw_monitor_rejects_old_replays_expires_silence_and_recovers(
+    qt_application, monkeypatch,
+) -> None:
+    now = 5000.0
+    monkeypatch.setattr(live_monitor, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(_MonitorThread, "start", lambda self: None)
+    window = LiveMonitorWindow(_Camera())
+    window.start_monitor()
+    worker = window._worker
+    assert worker is not None
+
+    def deliver(age, *, sequence=1, delay=0.0):
+        worker._latest = {
+            "prepared_image": QtGui.QImage(160, 90, QtGui.QImage.Format.Format_RGB32),
+            "width": 1920, "height": 1080, "source_mode": "direct_mjpeg",
+            "capture_fps": 16.2, "sequence": sequence,
+            "received_monotonic": now - delay, "frame_age_seconds": age,
+        }
+        worker.frameAvailable.emit()
+
+    def assert_stale():
+        assert window.status_label.text().startswith("STALE")
+        assert "16.2 fps" not in window.status_label.text()
+        assert window.image_label.pixmap().isNull()
+
+    try:
+        now += 2.1
+        window._age_timer.timeout.emit()
+        assert window.status_label.text().startswith("WAITING")
+        assert window.image_label.pixmap().isNull()
+        deliver(1784.088)
+        assert_stale()
+        assert "29 min 44 s" in window.status_label.text()
+        now += 2.3
+        deliver(1786.388)
+        assert_stale()
+        deliver(0.01, sequence=2)
+        assert window.status_label.text().startswith("ONLINE")
+        assert not window.image_label.pixmap().isNull()
+        assert window._age_timer.isActive()
+        now += 2.1
+        window._age_timer.timeout.emit()
+        assert_stale()
+        deliver(1.1, sequence=3, delay=1.2)
+        assert_stale()
+        deliver(None, sequence=4)
+        assert window.status_label.text().startswith("AGE UNKNOWN")
+        deliver(0.03, sequence=5)
+        assert window.status_label.text().startswith("ONLINE")
+        assert not window.image_label.pixmap().isNull()
+        window.stop_monitor()
+        deliver(0.02, sequence=6)
+        assert window.status_label.text().startswith("STOPPING")
+        assert not window._age_timer.isActive()
+        worker.finished.emit()
+        assert window.status_label.text().startswith("STOPPED")
+        assert window.image_label.pixmap().isNull()
+    finally:
+        window.close()
+
+
+def test_camera_panel_distinguishes_stale_source_from_disconnection(qt_application):
+    panel = CameraPanel()
+    try:
+        status = {"connected": True, "frames_read": 53, "fps": 16.2}
+        panel.set_status({**status, "frame_age_seconds": 1784.088})
+        assert "stale" in panel.state_label.text().lower()
+        assert "16.2" not in panel.state_label.text()
+        assert panel.monitor_button.isEnabled()
+        panel.set_status({**status, "frame_age_seconds": 0.04})
+        assert "Online" in panel.state_label.text()
+    finally:
+        panel.close()
 
 
 @pytest.mark.parametrize(

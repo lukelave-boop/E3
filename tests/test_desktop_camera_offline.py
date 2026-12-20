@@ -58,13 +58,13 @@ def _controller(device: str) -> DesktopController:
 
 
 def test_automatic_unreachable_remote_camera_is_silent(qt_application) -> None:
-    controller = _controller("e3camera://192.168.5.18:8766")
+    controller = _controller("e3camera://camera.test:8766")
     errors: list[str] = []
     controller.cameraErrorOccurred.connect(errors.append)
 
     message = (
         "Could not communicate with remote camera at "
-        "192.168.5.18:8766: timed out"
+        "camera.test:8766: timed out"
     )
     controller._camera_refresh_failed(message, 0)
 
@@ -73,13 +73,13 @@ def test_automatic_unreachable_remote_camera_is_silent(qt_application) -> None:
 
 
 def test_manual_unreachable_remote_camera_still_alerts(qt_application) -> None:
-    controller = _controller("e3camera://192.168.5.18:8766")
+    controller = _controller("e3camera://camera.test:8766")
     errors: list[str] = []
     controller.cameraErrorOccurred.connect(errors.append)
 
     message = (
         "Could not communicate with remote camera at "
-        "192.168.5.18:8766: timed out"
+        "camera.test:8766: timed out"
     )
     controller._camera_refresh_failed(message, 0, manual=True)
 
@@ -89,7 +89,7 @@ def test_manual_unreachable_remote_camera_still_alerts(qt_application) -> None:
 
 
 def test_remote_configuration_error_is_not_silenced(qt_application) -> None:
-    controller = _controller("e3camera://192.168.5.18:8766")
+    controller = _controller("e3camera://camera.test:8766")
     errors: list[str] = []
     controller.cameraErrorOccurred.connect(errors.append)
 
@@ -231,6 +231,30 @@ def _finish_camera_launch(launch: dict[str, object]) -> None:
     finished = launch["on_finished"]
     assert callable(finished)
     finished()
+
+
+@pytest.mark.parametrize("age", [0.05, 1784.088])
+def test_manual_refresh_reopens_a_stalled_camera_only_once(qt_application, monkeypatch, age):
+    controller = _controller("e3camera://camera.test:8766")
+    context = controller.runtime.context
+    context.camera.status = lambda: SimpleNamespace(
+        connected=True, frames_read=100, last_error=None, frame_age_seconds=age,
+    )
+    context.restart_camera = lambda: None
+    launches = _hold_camera_refresh_tasks(controller, monkeypatch)
+    try:
+        controller.retry_camera_image()
+        controller.retry_camera_image()
+        assert len(launches) == 1
+        if age > 2:
+            assert launches[0]["callback"] is context.restart_camera
+            assert controller._camera_reconnect_in_flight
+        else:
+            assert launches[0]["label"] == "Corrected bed-image refresh"
+            assert not controller._camera_reconnect_in_flight
+    finally:
+        controller.deleteLater()
+        qt_application.processEvents()
 
 
 def test_slow_corrected_overlay_drops_periodic_ticks_without_backlog(

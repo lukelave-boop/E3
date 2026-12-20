@@ -1,5 +1,10 @@
 # Changelog
 
+## Camera freshness
+
+- Clear stale images in Raw Live Monitor, including old frames sent again after a reconnect.
+- Show a stalled camera in the main window and let **Refresh camera** (F5) reopen it even when the Pi still reports a connection.
+
 ## Shared calibration corner comparison
 
 - Allow up to 0.01 mm of distance per fitted corner when the calibration record is identical. Generated jobs still use the exact verified travel boundary.
