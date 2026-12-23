@@ -8,8 +8,11 @@ used the mouse and keyboard to place an 80 × 40 mm rectangle and a linked
 center by 20 mm. The circle followed without changing diameter. Undo restored
 the original dimensions and center.
 
-The broader local run showed failures under investigation at branch creation.
-Refer to the branch CI results for the supported Windows configuration.
+A broader local run exposed a dependency on the main window in distribution
+and trace edits. After the fix, all 78 targeted distribution, trace, menu
+and sketch tests passed. Local build-script timeouts and a temporary Git
+clone failure interrupted the full run. Refer to branch CI for the supported
+Windows environment.
 Before release, verify both placement tools on an interactive desktop,
 including snapping over artwork, Shift to skip a link, undo and reopening.
 Check an assigned operation with output disabled before editing layer settings.

@@ -420,6 +420,17 @@ def _incompatible_image_mode(document: ProjectDocument, layer: OperationLayer, n
     )
 
 
+def _apply_selection_transforms(
+    window: E3MainWindow, transforms: dict[str, Transform], description: str,
+) -> bool:
+    try:
+        window.history.execute(UpdateTransformsCommand(window.document, transforms, description=description))
+    except ValueError as exc:
+        window.show_notice(str(exc))
+        return False
+    return True
+
+
 class E3MainWindow(QtWidgets.QMainWindow):
     shutdownStarted = QtCore.Signal(float)
     layerChoiceRequested = QtCore.Signal(list, str, bool)
@@ -2250,21 +2261,13 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.history.execute(command)
         self.workspace.select_objects(affected)
 
-    def _apply_selection_transforms(self, transforms: dict[str, Transform], description: str) -> bool:
-        try:
-            self.history.execute(UpdateTransformsCommand(self.document, transforms, description=description))
-        except ValueError as exc:
-            self.show_notice(str(exc))
-            return False
-        return True
-
     def align_selection(self, alignment: Alignment) -> None:
         selected = self.workspace.selected_object_ids()
         transforms = aligned_transforms(self.document, selected, alignment)
         if not transforms:
             self.show_notice("Select at least two objects to align")
             return
-        if not self._apply_selection_transforms(transforms, f"Align {alignment.value}"):
+        if not _apply_selection_transforms(self, transforms, f"Align {alignment.value}"):
             return
         self.workspace.select_objects(selected)
 
@@ -2292,7 +2295,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             if horizontal
             else "Center selection vertically in stock"
         )
-        if not self._apply_selection_transforms(transforms, description):
+        if not _apply_selection_transforms(self, transforms, description):
             return
         self.workspace.select_objects(selected)
         self.show_notice(description)
@@ -2308,7 +2311,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.show_notice(str(exc))
             return
-        if not self._apply_selection_transforms(transforms, "Snap rotation to stock edge"):
+        if not _apply_selection_transforms(self, transforms, "Snap rotation to stock edge"):
             return
         self.workspace.select_objects(selected)
         self.show_notice(
@@ -2327,7 +2330,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.show_notice(str(exc))
             return
-        if not self._apply_selection_transforms(transforms, f"Fit selection to stock with {margin_mm:g} mm margin"):
+        if not _apply_selection_transforms(self, transforms, f"Fit selection to stock with {margin_mm:g} mm margin"):
             return
         self.workspace.select_objects(selected)
         self.show_notice(
@@ -2353,7 +2356,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
         transforms = dialog.transforms
-        if not self._apply_selection_transforms(transforms, "Distribute horizontally" if horizontal else "Distribute vertically"):
+        if not _apply_selection_transforms(self, transforms, "Distribute horizontally" if horizontal else "Distribute vertically"):
             return
         self.workspace.select_objects(selected)
 
@@ -6163,7 +6166,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 y_mm=center_y,
                 rotation_deg=item.transform.rotation_deg + estimate.correction_deg,
             )
-        if not self._apply_selection_transforms(transforms, "Straighten Trace artwork"):
+        if not _apply_selection_transforms(self, transforms, "Straighten Trace artwork"):
             return
         self.workspace.select_objects(list(ordered_ids))
 
