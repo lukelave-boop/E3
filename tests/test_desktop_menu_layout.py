@@ -31,6 +31,8 @@ def qt_application() -> Iterator[QtWidgets.QApplication]:
 class _MenuHarness(QtWidgets.QMainWindow):
     _create_actions = E3MainWindow._create_actions
     _create_menus = E3MainWindow._create_menus
+    _undo_edit = E3MainWindow._undo_edit
+    _redo_edit = E3MainWindow._redo_edit
 
     def __init__(self) -> None:
         super().__init__()
@@ -40,6 +42,7 @@ class _MenuHarness(QtWidgets.QMainWindow):
 
         self.history = SimpleNamespace(undo=no_op, redo=no_op)
         self.workspace = SimpleNamespace(
+            sketch_draft_active=False,
             select_objects=no_op,
             fit_work_area=no_op,
             fit_selection=no_op,

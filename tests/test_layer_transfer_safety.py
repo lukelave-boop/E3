@@ -12,6 +12,7 @@ from laser_aligner.project.model import (
     SceneObject,
 )
 from laser_aligner.project.toolpath import generate_project_gcode
+from tests.planning_golden_support import canonical_program
 
 
 def _pair(**source_options):
@@ -69,7 +70,7 @@ def test_assigned_linked_circle_cannot_inherit_live_layer_on_removal(source_opti
     with pytest.raises(LayerOutputChangeError):
         RemoveLayerCommand(doc, source.id)
     assert doc.to_dict() == before
-    assert generate_project_gcode(doc, settings).text == job.text
+    assert canonical_program(generate_project_gcode(doc, settings).text) == canonical_program(job.text)
     assert hole.sketch_center_id == parent.id
 
 
@@ -124,7 +125,7 @@ def test_mixed_transfer_rejection_is_atomic_and_preserves_actual_generated_job()
     with pytest.raises(LayerOutputChangeError):
         stack.execute(AssignLayerCommand(doc, [active.id, guide.id, obj.id], target.id))
     assert doc.to_dict() == before
-    assert generate_project_gcode(doc, settings).text == job.text
+    assert canonical_program(generate_project_gcode(doc, settings).text) == canonical_program(job.text)
     assert not stack.can_undo
     stack.execute(AssignLayerCommand(doc, [active.id, guide.id], target.id))
     assert active.layer_id == target.id == guide.layer_id
