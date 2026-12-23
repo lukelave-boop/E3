@@ -16,6 +16,26 @@ fixtures. The Windows desktop workflow runs the same tests in CI.
 | Draft history | Try Save, Save As, Save Template and Undo during entry. | Save waits for the draft to end. The first Undo cancels the draft and preserves the previous committed edit. |
 | Artwork | Place the pair over an imported PNG and move the bitmap. | The sketches stay put. Guides add no job output. |
 
+## Cross-type transfer regression
+
+Use a 10 x 10 mm rectangle, 2,000 mm/min, 40% power, +20% vector and
+raster correction, 20% overscan and a controller maximum of 1,000.
+Generate offline and inspect the S words on both M4 and G1 commands.
+
+| Operation | Distinct commanded S values |
+| --- | --- |
+| Fill | 400 |
+| Raster | 0, 400 |
+| Line | 400, 403, 410, 417 |
+
+On afd6348 removing the Fill or Raster layer could silently move this
+rectangle to Line. Verify all six cross-type directions. Removal must
+stop before changing the document. Direct assignment must offer a review
+with Cancel selected. Cancel preserves the job and history. Confirming
+changes the generated commands and Undo restores the original job.
+With 2.5% overscan even a move from Fill at 40% to Raster at 39% can
+raise the peak command. A zero-to-zero move must never emit positive power.
+
 ## Compatibility check
 
 The unmodified template reader at c8ed695 (0.8.72) opened the original

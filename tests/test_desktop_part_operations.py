@@ -340,7 +340,7 @@ def test_generate_guides_repair_of_an_existing_image_on_line_without_changing_ou
     line = next(layer for layer in document.layers if layer.mode == LayerMode.LINE)
     line.output_enabled = True
     # Reproduce a project saved after the old Cuts row click.
-    document.assign_layer([image.id], line.id)
+    document.assign_layer([image.id], line.id, confirm_output_change=True)
     main._refresh_document()
     main.workspace.select_objects([])
     before = document.to_dict()

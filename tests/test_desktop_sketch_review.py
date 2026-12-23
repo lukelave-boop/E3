@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from planning_golden_support import canonical_program
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
@@ -11,11 +12,13 @@ from PySide6 import QtCore, QtTest, QtWidgets
 
 from laser_aligner.config import LaserSettings
 from laser_aligner.project import (
+    LayerMode,
     SceneObject,
     generate_project_gcode,
     load_project,
     save_project,
 )
+from laser_aligner.project.model import LayerOutputChangeError
 from tests import test_desktop_sketch_flow as flow
 
 editor = flow.editor
@@ -169,6 +172,56 @@ def test_layer_removal_and_click_require_review_of_output(editor, monkeypatch, i
     assert len(questions) == 2 and editor.history.undo()
     assert item.layer_id == source.id and editor.history.redo()
     assert item.layer_id == target.id
+
+
+@pytest.mark.parametrize("origin, from_cuts", [(LayerMode.FILL, True), (LayerMode.RASTER, False)])
+def test_cross_type_transfer_requires_review_and_cancel_preserves_job(editor, monkeypatch, origin, from_cuts):
+    doc = editor.document
+    target = doc.layers[0]
+    source = doc.add_layer(name="Source")
+    target.name = "Target"
+    source.mode, target.mode = origin, LayerMode.LINE
+    for layer in (source, target):
+        layer.output_enabled = layer.visible = True
+        layer.power_percent, layer.speed_mm_min = 40, 2000
+        layer.vector_power_correction = layer.raster_power_correction = 20
+        layer.overscan_percent = 20
+    item = doc.add_object(SceneObject.rectangle(source.id, center=(80, 80), width_mm=10, height_mm=10))
+    editor._refresh_document([item.id])
+    editor.set_active_layer(source.id)
+    settings = LaserSettings(power_max=1000)
+    before = doc.to_dict()
+    program = canonical_program(generate_project_gcode(doc, settings).text)
+    assert "S400" in program and "S417" not in program
+    errors = []
+    monkeypatch.setattr(editor, "show_error", errors.append)
+    editor.remove_layer(source.id)
+    assert len(errors) == 1 and "operation type" in errors[0]
+    assert doc.to_dict() == before and editor.history.depth == 0
+
+    buttons = QtWidgets.QMessageBox.StandardButton
+    answers = iter((buttons.Cancel, buttons.Yes))
+
+    def review(dialog):
+        assert dialog.defaultButton() is dialog.button(buttons.Cancel)
+        assert origin.value.title() in dialog.text() and "Line" in dialog.text()
+        assert "laser power" in dialog.text()
+        return next(answers)
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", review)
+    editor._apply_layer_choice([item.id], target.id, from_cuts)
+    assert editor.active_layer_id == source.id and editor.history.depth == 0
+    assert doc.to_dict() == before and canonical_program(generate_project_gcode(doc, settings).text) == program
+
+    editor._apply_layer_choice([item.id], target.id, from_cuts)
+    assert item.layer_id == target.id and editor.history.depth == 1
+    assert "S417" in generate_project_gcode(doc, settings).text
+    assert editor.history.undo() and item.layer_id == source.id
+    assert canonical_program(generate_project_gcode(doc, settings).text) == program
+    target.mode = LayerMode.RASTER if origin == LayerMode.FILL else LayerMode.FILL
+    with pytest.raises(LayerOutputChangeError, match="changed"):
+        editor.history.redo()
+    assert item.layer_id == source.id and editor.history.can_redo
 
 
 def test_review_does_not_approve_changed_power(editor, monkeypatch):

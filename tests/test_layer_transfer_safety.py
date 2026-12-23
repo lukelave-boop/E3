@@ -99,7 +99,7 @@ def test_removal_review_is_invalidated_by_an_extra_shape():
 
 @pytest.mark.parametrize("mode", list(LayerMode))
 def test_more_positive_power_correction_requires_review(mode):
-    doc, source, target, obj = _pair(power_percent=85)
+    doc, source, target, obj = _pair(power_percent=85, mode=mode)
     target.mode = mode
     correction = "raster_power_correction" if mode == LayerMode.RASTER else "vector_power_correction"
     setattr(target, correction, 10)
@@ -110,6 +110,139 @@ def test_more_positive_power_correction_requires_review(mode):
     setattr(target, correction, 0)
     doc.remove_layer(source.id)
     assert obj.layer_id == target.id
+
+
+def _operation_pair(origin, destination, *, overscan=20, correction=20):
+    settings = dict(
+        speed_mm_min=2000, power_percent=40, vector_power_correction=correction,
+        raster_power_correction=correction, overscan_percent=overscan,
+    )
+    source = OperationLayer(name="Source", mode=origin, **settings)
+    target = OperationLayer(name="Target", mode=destination, **settings)
+    doc = ProjectDocument(layers=[target, source])
+    shape = doc.add_object(SceneObject.rectangle(source.id, center=(60, 60), width_mm=10, height_mm=10))
+    return doc, source, target, shape
+
+
+def _program(doc):
+    return canonical_program(generate_project_gcode(doc, LaserSettings(power_max=1000)).text)
+
+
+def _power_words(program):
+    # Include inline G1 S-words. M4 alone misses corner and scan-edge correction.
+    return {
+        int(word[1:]) for line in program.splitlines()
+        for word in line.partition(";")[0].split() if word.startswith("S")
+    }
+
+
+@pytest.mark.parametrize("origin", list(LayerMode))
+@pytest.mark.parametrize("destination", list(LayerMode))
+def test_operation_transfer_checks_generated_power_and_undo(origin, destination):
+    doc, source, target, shape = _operation_pair(origin, destination)
+    stack = CommandStack()
+    expected = {
+        LayerMode.FILL: {400},
+        LayerMode.RASTER: {0, 400},
+        LayerMode.LINE: {400, 403, 410, 417},
+    }
+    before = doc.to_dict()
+    initial = _program(doc)
+    assert _power_words(initial) == expected[origin]
+    if origin == destination:
+        stack.execute(RemoveLayerCommand(doc, source.id))
+        assert shape.layer_id == target.id and _power_words(_program(doc)) == expected[origin]
+        return
+
+    with pytest.raises(LayerOutputChangeError, match="operation type"):
+        doc.remove_layer(source.id)
+    with pytest.raises(LayerOutputChangeError):
+        RemoveLayerCommand(doc, source.id, target.id)
+    with pytest.raises(LayerOutputChangeError):
+        stack.execute(AssignLayerCommand(doc, [shape.id], target.id))
+    assert not stack.can_undo and doc.to_dict() == before and _program(doc) == initial
+
+    stack.execute(AssignLayerCommand(doc, [shape.id], target.id, confirm_output_change=True))
+    transferred = _program(doc)
+    assert _power_words(transferred) == expected[destination]
+    assert stack.undo() and _program(doc) == initial
+    assert stack.redo() and _program(doc) == transferred
+
+
+def test_short_scan_can_increase_commanded_power_even_with_lower_displayed_power():
+    doc, source, target, shape = _operation_pair(LayerMode.FILL, LayerMode.RASTER, overscan=2.5)
+    target.power_percent = 39
+    assert max(_power_words(_program(doc))) == 400
+    with pytest.raises(LayerOutputChangeError):
+        doc.remove_layer(source.id)
+    doc.assign_layer([shape.id], target.id, confirm_output_change=True)
+    assert max(_power_words(_program(doc))) > 400
+
+
+def test_mode_change_without_correction_still_changes_the_powered_path():
+    doc, source, target, shape = _operation_pair(LayerMode.FILL, LayerMode.LINE, correction=0)
+    before = _program(doc)
+    with pytest.raises(LayerOutputChangeError):
+        doc.remove_layer(source.id)
+    doc.assign_layer([shape.id], target.id, confirm_output_change=True)
+    after = _program(doc)
+    assert _power_words(before) == _power_words(after) == {400}
+    assert before.count("M4 S400") > after.count("M4 S400")
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_zero_to_zero_cross_type_transfer_stays_inert(enabled):
+    doc, source, target, shape = _operation_pair(LayerMode.RASTER, LayerMode.LINE)
+    source.power_percent = target.power_percent = 0
+    source.output_enabled = target.output_enabled = enabled
+    if enabled:
+        assert _power_words(_program(doc)) <= {0}
+    doc.remove_layer(source.id)
+    assert shape.layer_id == target.id and target.power_percent == 0 and target.output_enabled is enabled
+    if enabled:
+        assert _power_words(_program(doc)) <= {0}
+    else:
+        assert not doc.visible_output_objects()
+
+
+@pytest.mark.parametrize("state", ["off", "zero"])
+def test_inactive_cross_type_transfer_preserves_source_and_fallback(state):
+    doc, source, target, shape = _operation_pair(LayerMode.RASTER, LayerMode.LINE)
+    if state == "off":
+        source.output_enabled = False
+    else:
+        source.power_percent = 0
+    before = doc.to_dict()
+    with pytest.raises(LayerOutputChangeError):
+        doc.remove_layer(source.id)
+    with pytest.raises(LayerOutputChangeError):
+        doc.assign_layer([shape.id], target.id)
+    assert doc.to_dict() == before
+    if state == "off":
+        assert not doc.visible_output_objects()
+    else:
+        assert _power_words(_program(doc)) <= {0}
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_reviewed_transfer_to_inactive_operation_keeps_output_inactive(off):
+    doc, source, target, shape = _operation_pair(LayerMode.FILL, LayerMode.LINE)
+    if off:
+        target.output_enabled = False
+    else:
+        target.power_percent = 0
+    before = _program(doc)
+    stack = CommandStack()
+    with pytest.raises(LayerOutputChangeError):
+        RemoveLayerCommand(doc, source.id)
+    assert _program(doc) == before
+    stack.execute(RemoveLayerCommand(doc, source.id, target.id, confirm_output_change=True))
+    assert shape.layer_id == target.id
+    if off:
+        assert not target.output_enabled and not doc.visible_output_objects()
+    else:
+        assert target.power_percent == 0 and _power_words(_program(doc)) <= {0}
+    assert stack.undo() and _program(doc) == before
 
 
 def test_mixed_transfer_rejection_is_atomic_and_preserves_actual_generated_job():

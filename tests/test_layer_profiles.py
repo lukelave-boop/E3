@@ -4,7 +4,7 @@ import pytest
 
 from laser_aligner.materials.layer_profiles import LayerProfileStore, load_profile_command
 from laser_aligner.project import CommandStack, OperationLayer, ProjectDocument, SceneObject
-from laser_aligner.project.model import LayerOutputChangeError
+from laser_aligner.project.model import LayerMode, LayerOutputChangeError
 
 SCOPE = ("machine", "tool")
 
@@ -88,6 +88,22 @@ def test_same_layer_identity_survives_color_change():
     load_profile_command(document, raw, SCOPE).redo()
     assert document.objects[0].layer_id == layer.id
     assert document.layers[0].color == "#123456"
+
+
+def test_profile_operation_change_on_same_layer_needs_review():
+    layer = OperationLayer(name="Engrave", mode=LayerMode.FILL, power_percent=40, vector_power_correction=20)
+    doc = ProjectDocument(layers=[layer], objects=[SceneObject.rectangle(layer.id)])
+    replacement = profile(layer)
+    replacement["layers"][0]["mode"] = "line"
+    before = doc.to_dict()
+    with pytest.raises(LayerOutputChangeError, match="Fill.*Line.*operation type"):
+        load_profile_command(doc, replacement, SCOPE)
+    assert doc.to_dict() == before
+    command = load_profile_command(doc, replacement, SCOPE, confirm_output_change=True)
+    command.redo()
+    assert doc.get_layer(layer.id).mode == LayerMode.LINE
+    command.undo()
+    assert doc.get_layer(layer.id).mode == LayerMode.FILL
 
 
 def test_load_rejects_merging_two_used_layers():

@@ -28,7 +28,7 @@ class ProjectFormatError(ValueError):
 
 
 class LayerOutputChangeError(ValueError):
-    """A layer transfer would silently enable output or raise its power."""
+    """A layer transfer requires explicit review of the resulting laser output."""
 
 
 class LayerMode(str, Enum):
@@ -389,7 +389,10 @@ def _layer_correction(layer: OperationLayer) -> float:
 
 def _layer_output_summary(layer: OperationLayer) -> str:
     state = "output off" if not layer.output_enabled else "hidden" if not layer.visible else "output on"
-    return f"{layer.name} ({state}, {layer.power_percent:g}% power, {_layer_correction(layer):+g}% correction)"
+    return (
+        f"{layer.name} ({layer.mode.value.title()}, {state}, {layer.power_percent:g}% power, "
+        f"{_layer_correction(layer):+g}% correction)"
+    )
 
 
 @dataclass(slots=True)
@@ -1320,6 +1323,12 @@ class ProjectDocument:
                 risks[source.id] = "increase power"
             elif target.power_percent > 0 and _layer_correction(target) > _layer_correction(source):
                 risks[source.id] = "increase power correction"
+            # Corner and scan-edge correction act on different paths. Even a
+            # lower displayed power can produce a higher commanded S value.
+            elif source.mode != target.mode and (
+                target.power_percent > 0 or (source.output_enabled and source.visible and source.power_percent > 0)
+            ):
+                risks[source.id] = "change the operation type, which can change the toolpath and laser power"
         if risks:
             reasons = " or ".join(dict.fromkeys(risks.values()))
             origins = ", ".join(_layer_output_summary(layers[key]) for key in risks)
