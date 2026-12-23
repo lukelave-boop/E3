@@ -1,6 +1,7 @@
 """Layer transfer authority applies to the whole edit, including undo/redo."""
 
 import pytest
+from planning_golden_support import canonical_program
 
 from laser_aligner.config import LaserSettings
 from laser_aligner.project.history import AssignLayerCommand, CommandStack, RemoveLayerCommand
@@ -12,7 +13,6 @@ from laser_aligner.project.model import (
     SceneObject,
 )
 from laser_aligner.project.toolpath import generate_project_gcode
-from tests.planning_golden_support import canonical_program
 
 
 def _pair(**source_options):

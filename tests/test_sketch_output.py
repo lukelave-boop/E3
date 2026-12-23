@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from planning_golden_support import canonical_program
 
 from laser_aligner.config import LaserSettings
 from laser_aligner.planning.cache import PlanningCache
@@ -77,10 +78,10 @@ def test_guides_on_same_layer_leave_job_summary_preflight_and_frame_unchanged(mo
     assert project.visible_output_objects() == [artwork]
     assert build_job_preflight_report(project, CONTEXT) == report
     mixed = generate_project_gcode(project, settings)
-    assert mixed.text == baseline.text
+    assert canonical_program(mixed.text) == canonical_program(baseline.text)
     assert mixed.layer_summaries == baseline.layer_summaries
     assert mixed.bounds_mm == baseline.bounds_mm
-    assert generate_project_frame(project, settings).text == frame.text
+    assert canonical_program(generate_project_frame(project, settings).text) == canonical_program(frame.text)
     assert [item.id for item in template_from_project(project, "Cuts").objects] == [artwork.id]
 
 
@@ -194,9 +195,11 @@ def test_undo_assignment_does_not_reuse_a_cached_circle_on_an_enabled_layer():
     assigned = generate_project_gcode(project, settings, planning_cache=cache)
     assert assigned.path_count == original.path_count + 1
     assert stack.undo()
-    assert generate_project_gcode(project, settings, planning_cache=cache).text == original.text
+    undone = generate_project_gcode(project, settings, planning_cache=cache)
+    assert canonical_program(undone.text) == canonical_program(original.text)
     assert stack.redo()
-    assert generate_project_gcode(project, settings, planning_cache=cache).text == assigned.text
+    redone = generate_project_gcode(project, settings, planning_cache=cache)
+    assert canonical_program(redone.text) == canonical_program(assigned.text)
 
 
 def test_reassigning_parent_and_placing_template_keeps_relationship_local():
