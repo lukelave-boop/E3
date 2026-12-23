@@ -1728,6 +1728,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
     creationToolChanged = QtCore.Signal(str)
     sketchToolRequested = QtCore.Signal(str)
     sketchCreated = QtCore.Signal(str, object, object)
+    sketchDraftChanged = QtCore.Signal(bool)
     rectangleDraftChanged = QtCore.Signal(object)
     rectangleDrawCommitted = QtCore.Signal(float, float, float, float)
     polygonDrawCommitted = QtCore.Signal(float, float, float, float, int)
@@ -1767,6 +1768,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         self._items_by_id: dict[str, ObjectGraphicsItem] = {}
         self._object_transparency: dict[str, int] = {}
         self._object_transform_overlay: _ObjectTransformOverlay | None = None
+        self._move_preview_ids: set[str] = set()
         self._syncing_document = False
         self._camera_item = QtWidgets.QGraphicsPixmapItem()
         # OpenCV and BedMapper coordinates address pixel centers, while Qt's
@@ -2106,6 +2108,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         if color is not None:
             self.set_creation_color(color)
         changed = normalized != self._creation_tool
+        self._cancel_object_gesture()
         self.cancel_shape_draft()
         if normalized:
             self.cancel_trace_detection_area_selection()
@@ -2137,8 +2140,11 @@ class WorkspaceView(QtWidgets.QGraphicsView):
 
     def cancel_shape_draft(self) -> None:
         if self._sketch is not None:
+            had_sketch = self.sketch_draft_active
             self._sketch = CenterSketch(self)
             self.viewport().update()
+            if had_sketch:
+                self.sketchDraftChanged.emit(False)
         self._polygon_center_mm = None
         self._polygon_pointer_mm = None
         self._polygon_radius_mm = 0.0
@@ -2162,14 +2168,30 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         if had_draft:
             self.rectangleDraftChanged.emit(None)
 
+    def _cancel_object_gesture(self) -> bool:
+        """Drop a live mouse edit before changing tools, including unselected companions."""
+        grabber = self.workspace_scene.mouseGrabberItem()
+        grabbed = isinstance(grabber, (ObjectGraphicsItem, _ObjectResizeHandle, _ObjectRotationHandle))
+        overlay = self._object_transform_overlay
+        editing = overlay is not None and overlay._interaction_before is not None
+        if not (grabbed or editing or self._move_preview_ids):
+            return False
+        if grabbed:
+            grabber.ungrabMouse()
+        if editing:
+            overlay.cancel_interaction()
+        for object_id in self._move_preview_ids:
+            self.refresh_object(object_id)
+        self._move_preview_ids.clear()
+        return True
+
     def cancel_authoring_interaction(self) -> None:
         """Cancel local canvas edits without invoking any machine operation."""
         self.cancel_trace_detection_area_selection()
+        self._cancel_object_gesture()
         grabber = self.workspace_scene.mouseGrabberItem()
         if grabber is not None:
             grabber.ungrabMouse()
-        if self._object_transform_overlay is not None:
-            self._object_transform_overlay.cancel_interaction()
         for object_id in self.selected_object_ids():
             self.refresh_object(object_id)
         self.set_creation_tool(None)
@@ -2272,15 +2294,17 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             max(anchor[0], current[0]), max(anchor[1], current[1]),
         )
 
+    def _snap_machine_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        if not self.snap_enabled:
+            return point
+        step = self.snap_step_mm
+        return round(point[0] / step) * step, round(point[1] / step) * step
+
     def _snap_and_clamp_machine_point(
         self,
         point: tuple[float, float],
     ) -> tuple[float, float]:
-        x_mm, y_mm = point
-        if self.snap_enabled:
-            step = self.snap_step_mm
-            x_mm = round(x_mm / step) * step
-            y_mm = round(y_mm / step) * step
+        x_mm, y_mm = self._snap_machine_point(point)
         area = self.workspace_scene.work_area
         return (
             max(area.x_min, min(area.x_max, x_mm)),
@@ -3092,6 +3116,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         self._refresh_overlay_legend()
 
     def set_document(self, document: ProjectDocument) -> None:
+        self._move_preview_ids.clear()
         self.cancel_shape_draft()
         selected = set(self.selected_object_ids())
         self._clear_object_transform_overlay()
@@ -3372,6 +3397,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             return
         from ..project.sketch import linked_transform_updates
 
+        self._move_preview_ids.add(object_id)
         driver = self._document.get_object(object_id)
         if (driver.kind not in {ObjectKind.IMAGE, ObjectKind.RECTANGLE}
                 and not driver.metadata.get("image_outline", {}).get("linked", False)):
@@ -3388,6 +3414,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         for target_id, updated in updates.items():
             if target_id != object_id and (target := self._items_by_id.get(target_id)) is not None:
                 item = self._document.get_object(target_id)
+                self._move_preview_ids.add(target_id)
                 target.preview_transform(item, self._document.get_layer(item.layer_id), updated)
 
     def _preview_object_transform(self, object_id: str, transform: Transform) -> None:
@@ -3504,6 +3531,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
                 y_mm=after[1],
             )
             self._object_transform_overlay.apply_transform(transform)
+        self._move_preview_ids.clear()
         self.objectMoveCommitted.emit(object_id, before, after)
 
     def selected_object_ids(self) -> list[str]:
@@ -3608,6 +3636,9 @@ class WorkspaceView(QtWidgets.QGraphicsView):
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         self.setFocus(QtCore.Qt.FocusReason.MouseFocusReason)
+        if event.button() == QtCore.Qt.MouseButton.RightButton and self._cancel_object_gesture():
+            event.accept()
+            return
         if self._trace_detection_area_selecting:
             if event.button() == QtCore.Qt.MouseButton.RightButton:
                 self.cancel_trace_detection_area_selection()
@@ -3833,6 +3864,9 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self._update_polygon_draft(self._polygon_pointer_mm, modifiers)
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if event.key() == QtCore.Qt.Key.Key_Escape and self._cancel_object_gesture():
+            event.accept()
+            return
         if self._trace_detection_area_selecting:
             if event.key() == QtCore.Qt.Key.Key_Escape:
                 self.cancel_trace_detection_area_selection()

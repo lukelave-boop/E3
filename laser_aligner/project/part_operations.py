@@ -118,7 +118,7 @@ class PartOperationsCommand(Command):
 
         modes = set(assignments.values())
         layers = {}
-        priority = max(layer.priority for layer in project.layers) + 1
+        priority = project.next_layer_priority()
         for mode, label in _LABELS.items():
             if mode in modes:
                 index = len(project.layers) + len(layers)

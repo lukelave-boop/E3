@@ -1549,7 +1549,7 @@ def _preflight_normalized_point_budget(
             tuple[float, float, float, float] | None,
         ],
     ] = {}
-    for layer in sorted(document.layers, key=lambda item: item.priority):
+    for layer in document.layers_in_cut_order():
         _raise_if_toolpath_cancelled()
         if not layer.visible or not layer.output_enabled:
             continue
@@ -3031,7 +3031,7 @@ def _generate_project_gcode(
     staged_line_artifact_ids: list[str] = []
     raster_command_estimate = 0
     vector_command_estimate = 0
-    for layer in sorted(document.layers, key=lambda item: item.priority):
+    for layer in document.layers_in_cut_order():
         _raise_if_toolpath_cancelled()
         if not layer.visible or not layer.output_enabled:
             continue

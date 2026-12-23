@@ -14,6 +14,14 @@ selects Circle. The original **Rectangle** tool still draws between opposite cor
 3. The tool stays active for another shape. Escape, right-click or choose Select
    to stop drawing. An unfinished preview never creates an object.
 
+A second click at the starting point needs a typed dimension. An edge outside
+the work area shows a warning and leaves the size editable. During placement,
+**Undo** cancels the unfinished shape first. **Redo** becomes available again
+when the draft ends if a previous edit can be redone. Save, Save As and Save
+Template leave the current entry intact. Finish or cancel the shape and save
+again. Canceling a drag or switching tools during a resize restores linked
+objects together.
+
 To put a 6 mm hole in an 80 × 40 mm rectangle, draw the rectangle, choose Circle
 and hover over the rectangle center. When the link indicator appears, click,
 type **6** and press Enter. Hold Shift at the first click for an independent
@@ -36,10 +44,22 @@ Line layers. Each assignment creates a layer with output off and zero power.
 Review speed, power and passes in **Cuts** before enabling output. Regenerate
 and review the job. Undo restores the guides and removes their new layer.
 
+**Cuts** lists operations in job order. New operations go after the last row
+even after earlier rows are removed. Move a row up or down to change the order.
+Hidden, disabled and empty operations do not produce output.
+
+If removing a layer would enable its artwork or increase power, E3 blocks
+removal. Assign the artwork directly to a suitable layer first. Reassignment
+and loading a layer profile ask for review before enabling output, increasing
+power or raising the applicable power correction. Cancel leaves the assignments
+unchanged. A new layer added with artwork selected starts disabled at zero power.
+
 Projects containing sketch guides or circles use schema 7 and require an updated
 desktop to reopen. Keep a separate copy if another PC runs an older version.
 Projects without these records continue to save as schema 6. Opening an older
 project preserves existing ellipses and creates no inferred links.
+[Sketch templates](CUT_TEMPLATES.md#template-format) have their own schema 2
+requirement for sketch circles. Other templates remain compatible with schema 1.
 
 The runtime strip now separates **Stop job** from the red software STOP. After
 normal Stop, wait for **JOB STOPPED**, change settings, regenerate, review and

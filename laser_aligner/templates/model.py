@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from numbers import Real
-from typing import Any, ClassVar
+from typing import Any
 
 from ..project import (
     Bounds,
@@ -25,7 +25,8 @@ from ..project.path_geometry import (
 )
 from ..project.sketch import validate_sketch_links
 
-TEMPLATE_SCHEMA_VERSION = 1
+BASE_TEMPLATE_SCHEMA_VERSION = 1
+TEMPLATE_SCHEMA_VERSION = 2
 TEMPLATE_EXTENSION = ".e3template"
 
 
@@ -365,7 +366,13 @@ class CutTemplate:
     modified_at: str = field(default_factory=_utc_now)
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    schema_version: ClassVar[int] = TEMPLATE_SCHEMA_VERSION
+    @property
+    def schema_version(self) -> int:
+        # Schema-1 readers silently turn sketch circles into ordinary ellipses.
+        # Keep older templates readable until they require sketch constraints.
+        if any(item.is_sketch_circle or item.is_sketch_guide for item in self.objects):
+            return TEMPLATE_SCHEMA_VERSION
+        return BASE_TEMPLATE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         self.id = _string(self.id, "Template ID", allow_empty=False, strip=True)
@@ -450,7 +457,7 @@ class CutTemplate:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": TEMPLATE_SCHEMA_VERSION,
+            "schema_version": self.schema_version,
             "id": self.id,
             "name": self.name,
             "description": self.description,
@@ -472,9 +479,12 @@ class CutTemplate:
         schema = raw.get("schema_version", 0)
         if type(schema) is not int:
             raise TemplateFormatError("Template schema_version must be an integer")
-        if schema != TEMPLATE_SCHEMA_VERSION:
+        # Early sketch builds wrote valid links under schema 1. Validate those
+        # links as usual and emit schema 2 on the next explicit save.
+        if schema not in (BASE_TEMPLATE_SCHEMA_VERSION, TEMPLATE_SCHEMA_VERSION):
             raise TemplateFormatError(
-                f"Unsupported template schema {schema}; expected {TEMPLATE_SCHEMA_VERSION}"
+                f"Unsupported template schema {schema}. "
+                f"Expected {BASE_TEMPLATE_SCHEMA_VERSION} or {TEMPLATE_SCHEMA_VERSION}."
             )
         try:
             size = raw["size_mm"]

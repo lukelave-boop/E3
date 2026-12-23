@@ -103,6 +103,7 @@ from ..project import (
 )
 from ..project.arc_fit import MAX_ARC_FIT_SEGMENTS
 from ..project.history import DetachSketchCenterCommand
+from ..project.model import LayerOutputChangeError
 from ..project.polygon import create_regular_polygon
 from ..storage import atomic_write_text
 from ..templates import (
@@ -737,8 +738,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.actions["import_file"].triggered.connect(self.import_file)
         self.actions["assign_parts"].triggered.connect(self.assign_parts)
         self.actions["quit"].triggered.connect(self.close)
-        self.actions["undo"].triggered.connect(self.history.undo)
-        self.actions["redo"].triggered.connect(self.history.redo)
+        self.actions["undo"].triggered.connect(self._undo_edit)
+        self.actions["redo"].triggered.connect(self._redo_edit)
         self.actions["delete"].triggered.connect(self.delete_selection)
         self.actions["duplicate"].triggered.connect(self.duplicate_selection)
         self.actions["select_all"].triggered.connect(
@@ -1232,6 +1233,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.workspace.polygonDrawCommitted.connect(self._polygon_draw_committed)
         self.workspace.sketchToolRequested.connect(self._activate_sketch_tool)
         self.workspace.sketchCreated.connect(self._sketch_created)
+        self.workspace.sketchDraftChanged.connect(self._sketch_draft_changed)
         self.workspace.rectangleDraftChanged.connect(self._rectangle_draft_changed)
         self.workspace.rectangleDrawCommitted.connect(
             self._rectangle_draw_committed
@@ -1487,7 +1489,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             selected_ids or self.workspace.selected_object_ids(),
         )
         self.transform_panel.set_document_layers(self.document)
-        self.palette.set_layers(self.document.layers, self.active_layer_id)
+        self.palette.set_layers(self.document.layers_in_cut_order(), self.active_layer_id)
         if selected_ids:
             self.workspace.select_objects(selected_ids)
         self._selection_changed(self.workspace.selected_object_ids())
@@ -1560,6 +1562,27 @@ class E3MainWindow(QtWidgets.QMainWindow):
         )
         self._update_selected_trace_orientation(objects)
 
+    def _sketch_draft_changed(self, active: bool) -> None:
+        if self._authoring_freeze_owner is None:
+            self.actions["undo"].setEnabled(active or self.history.can_undo)
+            self.actions["redo"].setEnabled(not active and self.history.can_redo)
+        undo_label = f"Undo {self.history.undo_text}" if self.history.undo_text else "Undo"
+        self.actions["undo"].setText("Cancel unfinished sketch" if active else undo_label)
+
+    def _undo_edit(self) -> None:
+        if self.workspace.sketch_draft_active:
+            self.workspace.cancel_shape_draft()
+            self.show_notice("Unfinished sketch canceled.")
+            return
+        self.history.undo()
+
+    def _redo_edit(self) -> None:
+        if not self.workspace.sketch_draft_active:
+            try:
+                self.history.redo()
+            except LayerOutputChangeError as exc:
+                self.show_notice(str(exc))
+
     def _history_changed(self, stack: CommandStack) -> None:
         if getattr(self, "_job_preparation_busy", False):
             self._cancel_job_preparation(
@@ -1631,7 +1654,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if self.workspace.creation_tool in {"rectangle", "polygon"}:
             self.workspace.set_creation_color(layer.color)
         self.layer_panel.set_document(self.document, layer_id)
-        self.palette.set_layers(self.document.layers, layer_id)
+        self.palette.set_layers(self.document.layers_in_cut_order(), layer_id)
 
     def _queue_layer_choice(self, layer_id: str) -> None:
         # Capture the selection now, but let the native tree/button signal
@@ -1643,6 +1666,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if layer_id not in {layer.id for layer in self.document.layers}:
             return
         known = {item.id: item for item in self.document.objects}
+        previous_layer = self.active_layer_id
         self.set_active_layer(layer_id)
         changed = [
             object_id
@@ -1654,7 +1678,10 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if from_cuts and (related := _image_layer_targets(known, selected, layer_id)):
             self.workspace.select_objects(related)
             return
-        if self._assign_layer(changed, layer_id):
+        if not self._assign_layer(changed, layer_id):
+            if any(layer.id == previous_layer for layer in self.document.layers):
+                self.set_active_layer(previous_layer)
+        else:
             layer = self.document.get_layer(layer_id)
             self.show_notice(
                 f"Assigned {len(changed)} selected object"
@@ -1710,8 +1737,11 @@ class E3MainWindow(QtWidgets.QMainWindow):
         layer = OperationLayer(
             name=f"Layer {index + 1:02d}",
             color=color or self.document.next_layer_color(),
-            priority=index,
+            priority=self.document.next_layer_priority(),
         )
+        if selected:
+            layer.output_enabled = False
+            layer.power_percent = 0.0
         self.history.execute(AddLayerCommand(self.document, layer))
         self.active_layer_id = layer.id
         self._refresh_document()
@@ -1722,7 +1752,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             )
 
     def move_layer(self, layer_id: str, delta: int) -> None:
-        order = [layer.id for layer in self.document.layers]
+        order = [layer.id for layer in self.document.layers_in_cut_order()]
         index = order.index(layer_id)
         target = max(0, min(index + int(delta), len(order) - 1))
         if target == index:
@@ -1740,12 +1770,13 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self._refresh_document(self.workspace.selected_object_ids())
 
     def remove_layer(self, layer_id: str) -> None:
+        self._commit_project_numeric_edit()
         try:
             command = RemoveLayerCommand(self.document, layer_id)
+            self.history.execute(command)
         except ValueError as exc:
             self.show_error(str(exc))
             return
-        self.history.execute(command)
         self.active_layer_id = command.fallback_id
         self._refresh_document()
 
@@ -1982,7 +2013,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             name=f"{operation} {len(self.document.layers) + 1:02d}",
             mode=LayerMode.RASTER if operation == "Raster" else LayerMode.LINE,
             color={"Raster": "#101010", "Vector": "#079669", "Cut": "#F02C3D"}[operation],
-            power_percent=0.0, output_enabled=False, priority=len(self.document.layers),
+            power_percent=0.0, output_enabled=False, priority=self.document.next_layer_priority(),
         )
         add = AddLayerCommand(self.document, layer)
         assign = AssignLayerCommand(self.document, ids, layer.id, promote_guides=True)
@@ -2168,6 +2199,21 @@ class E3MainWindow(QtWidgets.QMainWindow):
             return
         self.workspace.select_objects([object_id])
 
+    def _confirm_layer_transfer(self, warning: str) -> bool:
+        dialog = QtWidgets.QMessageBox(self)
+        dialog.setWindowTitle("Review laser output")
+        dialog.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+        dialog.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        dialog.setText(warning)
+        dialog.setInformativeText("Apply these layer settings to the affected artwork?")
+        buttons = QtWidgets.QMessageBox.StandardButton
+        dialog.setStandardButtons(buttons.Yes | buttons.Cancel)
+        dialog.setDefaultButton(buttons.Cancel)
+        try:
+            return dialog.exec() == buttons.Yes
+        finally:
+            dialog.deleteLater()
+
     def _assign_layer(self, object_ids: list[str], layer_id: str) -> bool:
         if self.document.get_layer(layer_id).mode != LayerMode.RASTER:
             requested = set(object_ids)
@@ -2177,7 +2223,20 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 self._refresh_document(self.workspace.selected_object_ids())
                 self.show_notice("Images need a Raster layer. Select the outline in Objects to assign a Line layer.")
                 return False
-        self.history.execute(AssignLayerCommand(self.document, object_ids, layer_id))
+        try:
+            self.history.execute(AssignLayerCommand(self.document, object_ids, layer_id))
+        except LayerOutputChangeError as exc:
+            # Bind review to this exact selection and layer settings before opening the dialog.
+            command = AssignLayerCommand(self.document, object_ids, layer_id, confirm_output_change=True)
+            if not self._confirm_layer_transfer(str(exc)) or self.document is not command.document:
+                self._refresh_document(self.workspace.selected_object_ids())
+                return False
+            try:
+                self.history.execute(command)
+            except (KeyError, ValueError) as changed:
+                self._refresh_document(self.workspace.selected_object_ids())
+                self.show_notice(str(changed))
+                return False
         self.workspace.select_objects(object_ids)
         return True
 
@@ -2475,8 +2534,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 expected_source_sha256=manifest.source_sha256,
             )
             layer_start = len(self.document.layers)
+            priority = self.document.next_layer_priority()
             for offset, layer in enumerate(result.layers):
-                layer.priority = layer_start + offset
+                layer.priority = priority + offset
             layer_commands = [
                 AddLayerCommand(
                     self.document,
@@ -2554,8 +2614,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 expected_source_sha256=manifest.source_sha256,
             )
             layer_start = len(self.document.layers)
+            priority = self.document.next_layer_priority()
             for offset, layer in enumerate(result.layers):
-                layer.priority = layer_start + offset
+                layer.priority = priority + offset
             layer_commands = [
                 AddLayerCommand(
                     self.document,
@@ -2642,7 +2703,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 name=f"Raster {len(self.document.layers) + 1:02d}",
                 color=self.document.next_layer_color(),
                 mode=LayerMode.RASTER,
-                priority=len(self.document.layers),
+                priority=self.document.next_layer_priority(),
                 output_enabled=True,
             )
             self.history.execute(
@@ -2996,7 +3057,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 power_percent=0.0,
                 output_enabled=False,
                 visible=True,
-                priority=len(self.document.layers),
+                priority=self.document.next_layer_priority(),
             )
             layer_command = AddLayerCommand(
                 self.document,
@@ -3158,7 +3219,16 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self._clear_template_preview(show_message=False)
         self._refresh_document()
 
+    def _can_save_sketch(self) -> bool:
+        if not self.workspace.sketch_draft_active:
+            return True
+        self.show_notice("Finish the sketch or press Esc to cancel it, then save again.")
+        self.workspace.setFocus()
+        return False
+
     def save_project(self, save_as: bool = False) -> bool:
+        if not self._can_save_sketch():
+            return False
         self._commit_project_numeric_edit()
         destination = self.project_path
         if save_as or destination is None:
@@ -5243,6 +5313,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
             )
 
     def save_current_as_template(self) -> None:
+        if not self._can_save_sketch():
+            return
         if not self.document.visible_output_objects():
             self.show_notice("Add at least one visible cut object before saving a template")
             return
@@ -6898,9 +6970,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
         for key, enabled in self._authoring_action_states.items():
             if key in self.actions:
                 if key == "undo":
-                    enabled = self.history.can_undo
+                    enabled = self.history.can_undo or self.workspace.sketch_draft_active
                 elif key == "redo":
-                    enabled = self.history.can_redo
+                    enabled = self.history.can_redo and not self.workspace.sketch_draft_active
                 self.actions[key].setEnabled(enabled)
         self._authoring_action_states = {}
         for widget in (

@@ -40,6 +40,8 @@ def editor(tmp_path, monkeypatch):
         yield window
     finally:
         _dispose(app, window)
+        # Do not let a later Qt test dispose this window and its child dialogs.
+        app.sendPostedEvents(window, QtCore.QEvent.Type.DeferredDelete)
 
 
 def place_center(view, center, *dimensions):

@@ -153,7 +153,9 @@ def test_only_explicit_promotion_enables_output_and_undo_reinstates_guide(same_l
     stack.execute(AssignLayerCommand(document, [hole.id], output.id))
     assert document.visible_output_objects() == [] and hole.is_sketch_guide
     assert stack.undo()
-    stack.execute(AssignLayerCommand(document, [hole.id], output.id, promote_guides=True))
+    stack.execute(AssignLayerCommand(
+        document, [hole.id], output.id, promote_guides=True, confirm_output_change=True,
+    ))
     assert document.visible_output_objects() == [hole] and not hole.is_sketch_guide
     assert hole.is_sketch_circle and hole.sketch_center_id == base.id and base.is_sketch_guide
     assert stack.undo() and hole.is_sketch_guide and hole.layer_id == layer_before

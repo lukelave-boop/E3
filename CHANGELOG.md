@@ -8,6 +8,12 @@
   save, reopen, duplicate, detach and Undo.
 - Start both tools as guides. The Guide menu creates a disabled Raster, Vector
   or Cut operation. Projects with sketch records require schema 7 support.
+- Protect linked and independent sketch circles with template schema 2.
+  Continue reading and writing ordinary schema 1 templates.
+- Keep Cuts and job order aligned after removing, adding or moving layers.
+  Block automatic power increases and review risky artwork transfers.
+- Restore linked previews on cancel, reject zero-motion and out-of-bounds
+  placement, and keep unfinished sketches separate from Save and Undo.
 
 ## Camera freshness
 

@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from .model import OperationLayer, ProjectDocument, SceneObject, Transform
+from .model import LayerOutputChangeError, OperationLayer, ProjectDocument, SceneObject, Transform
 
 
 class Command(ABC):
@@ -167,6 +167,16 @@ class AddLayerCommand(Command):
         self.document.touch()
 
 
+def _transfer_snapshot(
+    document: ProjectDocument, items: Iterable[SceneObject], target_id: str,
+) -> tuple[dict[str, tuple[str, bool, bool]], dict[str, OperationLayer]]:
+    """Bind an approved transfer to its objects and exact operation settings."""
+    objects = {item.id: (item.layer_id, item.is_sketch_guide, item.visible) for item in items}
+    layer_ids = {target_id, *(values[0] for values in objects.values())}
+    layers = {key: copy.copy(document.get_layer(key)) for key in layer_ids}
+    return objects, layers
+
+
 class RemoveLayerCommand(Command):
     def __init__(
         self,
@@ -174,10 +184,17 @@ class RemoveLayerCommand(Command):
         layer_id: str,
         reassign_to: str | None = None,
         description: str = "Remove layer",
+        *,
+        confirm_output_change: bool = False,
     ) -> None:
         self.document = document
         self._reassign_to = reassign_to
-        self.fallback_id = document.layer_removal_target(layer_id, reassign_to)
+        self.fallback_id = document.layer_removal_target(
+            layer_id, reassign_to, confirm_output_change=confirm_output_change,
+        )
+        self._review = _transfer_snapshot(
+            document, (item for item in document.objects if item.layer_id == layer_id), self.fallback_id,
+        ) if confirm_output_change else None
         layer = document.get_layer(layer_id)
         self.layer = OperationLayer.from_dict(layer.to_dict())
         self.index = document.layers.index(layer)
@@ -186,10 +203,13 @@ class RemoveLayerCommand(Command):
 
     def redo(self) -> None:
         layer = self.document.get_layer(self.layer.id)
-        self.object_ids = [item.id for item in self.document.objects if item.layer_id == layer.id]
+        items = [item for item in self.document.objects if item.layer_id == layer.id]
+        if self._review is not None and self._review != _transfer_snapshot(self.document, items, self.fallback_id):
+            raise LayerOutputChangeError("The artwork or layer settings changed. Review the transfer again.")
+        self.object_ids = [item.id for item in items]
         self.index = self.document.layers.index(layer)
         # Recheck the live destination on redo. An automatic choice is never an explicit assignment.
-        self.document.remove_layer(layer.id, self._reassign_to)
+        self.document.remove_layer(layer.id, self._reassign_to, confirm_output_change=self._review is not None)
         self.fallback_id = self._reassign_to or self.document.active_layer_id
 
     def undo(self) -> None:
@@ -727,19 +747,29 @@ class AssignLayerCommand(Command):
         description: str = "Assign layer",
         *,
         promote_guides: bool = False,
+        confirm_output_change: bool = False,
     ) -> None:
         self.document = document
         self.object_ids = list(dict.fromkeys(object_ids))
         self.layer_id = layer_id
         self.promote_guides = promote_guides
-        self._guides = {key for key in self.object_ids if document.get_object(key).is_sketch_guide}
-        self.before = {
-            object_id: document.get_object(object_id).layer_id for object_id in self.object_ids
-        }
+        items = [document.get_object(key) for key in self.object_ids]
+        self._guides = {item.id for item in items if item.is_sketch_guide}
+        self.before = {item.id: item.layer_id for item in items}
+        if type(confirm_output_change) is not bool:
+            raise ValueError("Output confirmation must be a boolean")
+        self._review = _transfer_snapshot(document, items, layer_id) if confirm_output_change else None
         self.description = description
 
     def redo(self) -> None:
-        self.document.assign_layer(self.object_ids, self.layer_id, promote_guides=self.promote_guides)
+        if self._review is not None:
+            items = (self.document.get_object(key) for key in self.object_ids)
+            if self._review != _transfer_snapshot(self.document, items, self.layer_id):
+                raise LayerOutputChangeError("The artwork or layer settings changed. Review the transfer again.")
+        self.document.assign_layer(
+            self.object_ids, self.layer_id, promote_guides=self.promote_guides,
+            confirm_output_change=self._review is not None,
+        )
 
     def undo(self) -> None:
         changed = False

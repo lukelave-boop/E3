@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..materials.layer_profiles import LayerProfileStore, load_profile_command, validated_layers
+from ..project.model import LayerOutputChangeError
 from .qt import require_qt
 
 QtCore, QtGui, QtWidgets = require_qt()
@@ -172,13 +173,26 @@ class LayerProfilesBar(QtWidgets.QWidget):
         self.window._commit_project_numeric_edit()
         try:
             profile = self.store.read()[name]
-            command = load_profile_command(
-                self.window.document, profile, self._scope(),
-            )
+            document = self.window.document
+            scope = self._scope()
+            try:
+                command = load_profile_command(document, profile, scope)
+            except LayerOutputChangeError as exc:
+                revision = document.revision
+                command = load_profile_command(document, profile, scope, confirm_output_change=True)
+                warning = f"Loading '{name}' replaces the entire layer list.\n\n{exc}"
+                if not self.window._confirm_layer_transfer(warning):
+                    return
+                if (
+                    self.window.document is not document or document.revision != revision
+                    or self._scope() != scope or self.selector.currentData() != name
+                    or self.store.read().get(name) != profile
+                ):
+                    raise LayerOutputChangeError("The project or profile changed. Review the profile again.") from exc
+            self.window.history.execute(command)
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self.window.show_error(str(exc))
             return
-        self.window.history.execute(command)
         self._saved_layers[name] = [
             layer.to_dict() for layer in validated_layers(profile["layers"])
         ]

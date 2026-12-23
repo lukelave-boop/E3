@@ -27,6 +27,10 @@ class ProjectFormatError(ValueError):
     """Raised when an E3 project file is malformed or unsupported."""
 
 
+class LayerOutputChangeError(ValueError):
+    """A layer transfer would silently enable output or raise its power."""
+
+
 class LayerMode(str, Enum):
     LINE = "line"
     FILL = "fill"
@@ -377,6 +381,15 @@ class OperationLayer:
             visible=_boolean(raw.get("visible", True), "layer.visible"),
             priority=raw.get("priority", 0),
         )
+
+
+def _layer_correction(layer: OperationLayer) -> float:
+    return layer.raster_power_correction if layer.mode == LayerMode.RASTER else layer.vector_power_correction
+
+
+def _layer_output_summary(layer: OperationLayer) -> str:
+    state = "output off" if not layer.output_enabled else "hidden" if not layer.visible else "output on"
+    return f"{layer.name} ({state}, {layer.power_percent:g}% power, {_layer_correction(layer):+g}% correction)"
 
 
 @dataclass(slots=True)
@@ -1252,6 +1265,14 @@ class ProjectDocument:
                 return item
         raise KeyError(f"Unknown object: {object_id}")
 
+    def layers_in_cut_order(self) -> list[OperationLayer]:
+        """The Cuts panel and planner use the same stable order, including legacy ties."""
+        return sorted(self.layers, key=lambda layer: layer.priority)
+
+    def next_layer_priority(self) -> int:
+        """Append after the last operation even when earlier rows were removed."""
+        return max((layer.priority for layer in self.layers), default=-1) + 1
+
     def next_layer_color(self) -> str:
         return DEFAULT_LAYER_COLORS[len(self.layers) % len(DEFAULT_LAYER_COLORS)]
 
@@ -1267,43 +1288,76 @@ class ProjectDocument:
             name=name or f"Layer {index + 1:02d}",
             color=color or self.next_layer_color(),
             mode=mode,
-            priority=index,
+            priority=self.next_layer_priority(),
         )
         self.layers.append(layer)
         self.touch()
         return layer
 
-    def layer_removal_target(self, layer_id: str, reassign_to: str | None = None) -> str:
-        """Resolve the destination without implicitly enabling unreviewed geometry."""
+    def validate_layer_transfer(
+        self,
+        items: Iterable[SceneObject],
+        target: OperationLayer,
+        *,
+        promote_guides: bool = False,
+        confirm_output_change: bool = False,
+    ) -> None:
+        """Validate every source before changing even one member of a selection."""
+        if _boolean(confirm_output_change, "confirm_output_change"):
+            return
+        layers = {layer.id: layer for layer in self.layers}
+        risks: dict[str, str] = {}
+        for item in items:
+            promoting = item.is_sketch_guide and promote_guides
+            if not promoting and not item.is_output_geometry:
+                continue
+            source = layers[item.layer_id]
+            if target.output_enabled and (promoting or not source.output_enabled or (not source.visible and target.visible)):
+                risks[source.id] = "enable output"
+            # A dormant destination can be switched on later. Preserve the
+            # reviewed power ceiling there too, including zero-power guides.
+            elif target.power_percent > (0.0 if promoting else source.power_percent):
+                risks[source.id] = "increase power"
+            elif target.power_percent > 0 and _layer_correction(target) > _layer_correction(source):
+                risks[source.id] = "increase power correction"
+        if risks:
+            reasons = " or ".join(dict.fromkeys(risks.values()))
+            origins = ", ".join(_layer_output_summary(layers[key]) for key in risks)
+            raise LayerOutputChangeError(
+                f"Moving artwork from {origins} to {_layer_output_summary(target)} would {reasons}. "
+                "Review the destination settings before assigning the artwork explicitly."
+            )
+
+    def layer_removal_target(
+        self, layer_id: str, reassign_to: str | None = None, *, confirm_output_change: bool = False,
+    ) -> str:
+        """An automatically chosen fallback can never carry output approval."""
         if len(self.layers) <= 1:
             raise ValueError("A project must contain at least one layer")
-        layer = self.get_layer(layer_id)
+        self.get_layer(layer_id)
+        items = [item for item in self.objects if item.layer_id == layer_id]
         if reassign_to is not None:
             if reassign_to == layer_id:
                 raise ValueError("Choose a different layer for reassignment")
-            return self.get_layer(reassign_to).id
-        fallback = next(item for item in self.layers if item.id != layer_id)
-        if not fallback.output_enabled:
-            return fallback.id
+            fallback = self.get_layer(reassign_to)
+        else:
+            if confirm_output_change:
+                raise ValueError("Choose a destination layer explicitly before approving output changes")
+            fallback = next(item for item in self.layers if item.id != layer_id)
+            if fallback.output_enabled:
+                from .image_outline import validate_outline_metadata
 
-        from .image_outline import validate_outline_metadata
-
-        for item in self.objects:
-            if item.layer_id != layer_id:
-                continue
-            if validate_outline_metadata(item) is not None:
-                raise ValueError(
-                    "Assign the image outline to a reviewed operation explicitly before removing its layer"
-                )
-            if not layer.output_enabled and item.is_output_geometry:
-                raise ValueError(
-                    "Removing this layer would enable output. Assign its objects to a reviewed "
-                    "operation explicitly before removing the layer."
-                )
+                if any(validate_outline_metadata(item) is not None for item in items):
+                    raise ValueError(
+                        "Assign the image outline to a reviewed operation explicitly before removing its layer"
+                    )
+        self.validate_layer_transfer(items, fallback, confirm_output_change=confirm_output_change)
         return fallback.id
 
-    def remove_layer(self, layer_id: str, reassign_to: str | None = None) -> OperationLayer:
-        fallback = self.layer_removal_target(layer_id, reassign_to)
+    def remove_layer(
+        self, layer_id: str, reassign_to: str | None = None, *, confirm_output_change: bool = False,
+    ) -> OperationLayer:
+        fallback = self.layer_removal_target(layer_id, reassign_to, confirm_output_change=confirm_output_change)
         layer = self.get_layer(layer_id)
         for item in self.objects:
             if item.layer_id == layer_id:
@@ -1384,10 +1438,14 @@ class ProjectDocument:
 
     def assign_layer(
         self, object_ids: Iterable[str], layer_id: str, *, promote_guides: bool = False,
+        confirm_output_change: bool = False,
     ) -> None:
-        self.get_layer(layer_id)
+        target = self.get_layer(layer_id)
         _boolean(promote_guides, "promote_guides")
         items = [self.get_object(object_id) for object_id in object_ids]
+        self.validate_layer_transfer(
+            items, target, promote_guides=promote_guides, confirm_output_change=confirm_output_change,
+        )
         changed = False
         for item in items:
             if promote_guides and item.is_sketch_guide:

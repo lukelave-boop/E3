@@ -358,7 +358,8 @@ class LayerPanel(QtWidgets.QWidget):
             self.layer_list.clear()
             self.layer_combo.clear()
             selected_row = 0
-            for row, layer in enumerate(document.layers):
+            layers = document.layers_in_cut_order()
+            for row, layer in enumerate(layers):
                 self.layer_combo.addItem(layer.name, layer.id)
                 item = _LayerOperationsItem(
                     [
@@ -419,8 +420,8 @@ class LayerPanel(QtWidgets.QWidget):
                 if layer.id == active_layer_id:
                     selected_row = row
             self.layer_list.setCurrentRow(selected_row)
-            if document.layers:
-                self._show_layer(document.layers[selected_row])
+            if layers:
+                self._show_layer(layers[selected_row])
             self._update_action_states()
         finally:
             self._updating = False
@@ -807,7 +808,7 @@ class TransformPanel(QtWidgets.QWidget):
         current = self.layer_combo.currentData()
         self.layer_combo.blockSignals(True)
         self.layer_combo.clear()
-        for layer in document.layers:
+        for layer in document.layers_in_cut_order():
             self.layer_combo.addItem(layer.name, layer.id)
         if current is not None:
             index = self.layer_combo.findData(current)
@@ -3723,7 +3724,7 @@ class ObjectPanel(QtWidgets.QWidget):
                 layer_selector = QtWidgets.QComboBox(layer_cell)
                 layer_selector.setObjectName("objectLayerSelector")
                 layer_selector.setToolTip("Assign a cut/layer to this object only")
-                for option in document.layers:
+                for option in document.layers_in_cut_order():
                     layer_selector.addItem(option.name, option.id)
                     if scene_object.kind is ObjectKind.IMAGE and option.mode != LayerMode.RASTER:
                         layer_selector.model().item(layer_selector.count() - 1).setEnabled(False)

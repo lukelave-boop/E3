@@ -135,13 +135,15 @@ def test_removing_new_operation_cannot_implicitly_enable_assigned_sketch(index):
         project.remove_layer(operation.id)
     assert project.to_dict() == before
 
-    stack.execute(RemoveLayerCommand(project, operation.id, reassign_to=project.active_layer_id))
+    stack.execute(RemoveLayerCommand(
+        project, operation.id, reassign_to=project.active_layer_id, confirm_output_change=True,
+    ))
     assert project.visible_output_objects() == [target]
     assert stack.undo() and target.layer_id == operation.id
     assert project.visible_output_objects() == []
     assert stack.redo() and project.visible_output_objects() == [target]
     assert stack.undo()
-    project.remove_layer(operation.id, reassign_to=project.active_layer_id)
+    project.remove_layer(operation.id, reassign_to=project.active_layer_id, confirm_output_change=True)
     assert project.visible_output_objects() == [target]
 
 
@@ -186,7 +188,9 @@ def test_undo_assignment_does_not_reuse_a_cached_circle_on_an_enabled_layer():
     settings = LaserSettings()
     original = generate_project_gcode(project, settings, planning_cache=cache)
     stack = CommandStack()
-    stack.execute(AssignLayerCommand(project, [circle.id], project.active_layer_id, promote_guides=True))
+    stack.execute(AssignLayerCommand(
+        project, [circle.id], project.active_layer_id, promote_guides=True, confirm_output_change=True,
+    ))
     assigned = generate_project_gcode(project, settings, planning_cache=cache)
     assert assigned.path_count == original.path_count + 1
     assert stack.undo()

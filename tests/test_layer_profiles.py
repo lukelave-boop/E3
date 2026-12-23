@@ -3,7 +3,8 @@ import copy
 import pytest
 
 from laser_aligner.materials.layer_profiles import LayerProfileStore, load_profile_command
-from laser_aligner.project import OperationLayer, ProjectDocument, SceneObject
+from laser_aligner.project import CommandStack, OperationLayer, ProjectDocument, SceneObject
+from laser_aligner.project.model import LayerOutputChangeError
 
 SCOPE = ("machine", "tool")
 
@@ -38,7 +39,9 @@ def test_load_remaps_by_color_and_undo_restores_objects_and_layers():
     document = ProjectDocument(layers=[old], objects=[obj])
     saved = OperationLayer(color=old.color, power_percent=45, output_enabled=False)
     extra = OperationLayer(color="#ABCDEF", passes=4)
-    command = load_profile_command(document, profile(saved, extra), SCOPE)
+    with pytest.raises(LayerOutputChangeError, match="increase power"):
+        load_profile_command(document, profile(saved, extra), SCOPE)
+    command = load_profile_command(document, profile(saved, extra), SCOPE, confirm_output_change=True)
     command.redo()
     assert [layer.to_dict() for layer in document.layers] == [
         saved.to_dict(), extra.to_dict(),
@@ -148,3 +151,68 @@ def test_overwrite_rejection_preserves_library(tmp_path, monkeypatch, failure):
     with pytest.raises((ValueError, OSError)):
         store.save(name, scope, layers, overwrite=True)
     assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("same_id", [False, True], ids=["color", "id"])
+@pytest.mark.parametrize("source", [
+    {"output_enabled": False, "power_percent": 0},
+    {"visible": False, "power_percent": 85},
+    {"power_percent": 0},
+    {"power_percent": 30},
+])
+def test_loading_used_layer_requires_review_before_escalation(source, same_id):
+    old = OperationLayer(name="Artwork", **source)
+    shape = SceneObject.rectangle(old.id)
+    document = ProjectDocument(layers=[old], objects=[shape])
+    new = OperationLayer(name="Production", color=old.color, power_percent=85)
+    if same_id:
+        new.id = old.id
+    raw = profile(new)
+    before = document.to_dict()
+    with pytest.raises(LayerOutputChangeError, match="Production.*85%"):
+        load_profile_command(document, raw, SCOPE)
+    assert document.to_dict() == before
+
+    stack = CommandStack()
+    command = load_profile_command(document, raw, SCOPE, confirm_output_change=True)
+    stack.execute(command)
+    assert document.visible_output_objects() == [shape]
+    assert document.get_layer(shape.layer_id) == new
+    assert stack.undo() and document.get_layer(shape.layer_id) == old
+    assert stack.redo() and document.get_layer(shape.layer_id) == new
+    assert stack.undo()
+    document.layers[0].passes = 4
+    before = document.to_dict()
+    with pytest.raises(LayerOutputChangeError, match="changed"):
+        stack.redo()
+    assert document.to_dict() == before and stack.can_redo
+
+
+def test_all_changed_operations_shown_and_approval_excludes_added_artwork():
+    old = [OperationLayer(name=name, color=color, output_enabled=False)
+           for name, color in (("A", "#AABBCC"), ("B", "#DDEEFF"))]
+    document = ProjectDocument(layers=old, objects=[SceneObject.rectangle(layer.id) for layer in old])
+    raw = profile(*(OperationLayer(name="Cut " + layer.name, color=layer.color) for layer in old))
+    with pytest.raises(LayerOutputChangeError) as error:
+        load_profile_command(document, raw, SCOPE)
+    assert "Cut A" in str(error.value) and "Cut B" in str(error.value)
+    command = load_profile_command(document, raw, SCOPE, confirm_output_change=True)
+    document.add_object(SceneObject.ellipse(old[1].id))
+    before = document.to_dict()
+    with pytest.raises(LayerOutputChangeError, match="changed"):
+        command.redo()
+    assert document.to_dict() == before
+
+
+def test_guide_only_profile_remains_inert_and_cannot_be_reused_after_promotion():
+    old = OperationLayer(power_percent=0, output_enabled=False)
+    guide = SceneObject.rectangle(old.id, is_sketch_guide=True)
+    document = ProjectDocument(layers=[old], objects=[guide])
+    command = load_profile_command(document, profile(OperationLayer(color=old.color, power_percent=85)), SCOPE)
+    command.redo()
+    assert not document.visible_output_objects() and guide.is_sketch_guide
+    command.undo()
+    guide.is_sketch_guide = False
+    with pytest.raises(LayerOutputChangeError, match="changed"):
+        command.redo()
+    assert guide.layer_id == old.id and not document.visible_output_objects()

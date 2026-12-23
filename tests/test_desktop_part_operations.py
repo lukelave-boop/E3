@@ -359,6 +359,14 @@ def test_generate_guides_repair_of_an_existing_image_on_line_without_changing_ou
     assert document.to_dict() == before and main.last_job is None
     combo = main.object_panel.tree.findChild(QtWidgets.QComboBox, "objectLayerSelector")
     assert not combo.model().item(combo.findData(line.id)).isEnabled()
+    reviews = []
+    monkeypatch.setattr(main, "_confirm_layer_transfer", lambda message: reviews.append(message) or False)
+    combo.setCurrentIndex(combo.findData(raster.id))
+    combo.activated.emit(combo.currentIndex())
+    app.processEvents()
+    assert reviews and document.to_dict() == before
+    monkeypatch.setattr(main, "_confirm_layer_transfer", lambda message: True)
+    combo = main.object_panel.tree.findChild(QtWidgets.QComboBox, "objectLayerSelector")
     combo.setCurrentIndex(combo.findData(raster.id))
     combo.activated.emit(combo.currentIndex())
     app.processEvents()

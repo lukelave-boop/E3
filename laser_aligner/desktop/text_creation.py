@@ -38,7 +38,7 @@ class CreateTextCommand(Command):
         self.layers: list[OperationLayer] = []
         self.items = []
         self._commands: list[Command] = []
-        priority = max((layer.priority for layer in document.layers), default=-1) + 1
+        priority = document.next_layer_priority()
         group_id = f"group_{uuid.uuid4().hex}" if combined else None
         for mode in modes:
             if not combined and active.mode is mode:

@@ -246,3 +246,60 @@ def test_save_highlight_compares_saved_layers(tmp_path, monkeypatch, change):
     window.close()
     window.deleteLater()
     application.processEvents()
+
+
+@pytest.mark.parametrize("result", ["cancel", "accept", "switch_document", "edit_layer", "edit_profile"])
+def test_profile_load_requires_review_of_current_artwork_and_saved_settings(tmp_path, monkeypatch, result):
+    from laser_aligner.project import SceneObject
+
+    application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = LayerProfileStore(tmp_path / "profiles.json")
+    monkeypatch.setattr("laser_aligner.desktop.layer_profiles.LayerProfileStore", lambda: store)
+    scope = ("machine", "tool")
+    old = OperationLayer(name="Inactive", output_enabled=False, power_percent=0)
+    saved = OperationLayer(name="Production", color=old.color, power_percent=85)
+    store.save("Test profile", scope, [saved])
+    shape = SceneObject.rectangle(old.id)
+    document = ProjectDocument(layers=[old], objects=[shape])
+    window = QtWidgets.QMainWindow()
+    window.document = document
+    window.history = CommandStack()
+    window._running_material_profile_ids = lambda: scope
+    window._commit_project_numeric_edit = lambda: None
+    errors, notices, prompts = [], [], []
+    window.show_error = errors.append
+    window.show_notice = notices.append
+    bar = LayerProfilesBar(window)
+    bar.refresh("Test profile")
+    before = document.to_dict()
+
+    def review(warning):
+        prompts.append(warning)
+        if result == "switch_document":
+            window.document = ProjectDocument.new()
+        if result == "edit_layer":
+            old.power_percent = 1
+        if result == "edit_profile":
+            saved.power_percent = 99
+            store.save("Test profile", scope, [saved], overwrite=True)
+        return result != "cancel"
+
+    window._confirm_layer_transfer = review
+    try:
+        bar.load_button.click()
+        assert len(prompts) == 1 and "85%" in prompts[0] and "Test profile" in prompts[0]
+        if result == "accept":
+            assert not errors and notices
+            assert window.history.depth == 1
+            assert shape.layer_id == saved.id and document.visible_output_objects() == [shape]
+            assert window.history.undo() and shape.layer_id == old.id and not document.visible_output_objects()
+        else:
+            assert bool(errors) == (result != "cancel")
+            assert not notices and not window.history.can_undo
+            assert shape.layer_id == old.id and not document.visible_output_objects()
+            if result != "edit_layer":
+                assert document.to_dict() == before
+    finally:
+        window.close()
+        window.deleteLater()
+        application.processEvents()

@@ -29,6 +29,7 @@ class CenterSketch:
         self.press_position: QtCore.QPoint | None = None
         self.width: float | None = None
         self.entry = ""
+        self.size_requested = False
 
     @property
     def circle(self) -> bool:
@@ -60,7 +61,19 @@ class CenterSketch:
             self.hover_point = point
             self.pointer = self._target(point, modifiers) if self.view.workspace_scene.work_area.contains(*point) else None
         else:
-            self.pointer = self.view._snap_and_clamp_machine_point(point)
+            # A linked center can be off the grid or slightly away from the
+            # initial click. Neither offset is an intentional radius.
+            center_pixel = self.view.mapFromScene(self.view.workspace_scene.machine_to_scene(*self.center))
+            pointer_pixel = self.view.mapFromScene(self.view.workspace_scene.machine_to_scene(*point))
+            if point == self.hover_point or pointer_pixel == center_pixel:
+                self.pointer = self.center
+            elif not self.view.workspace_scene.work_area.contains(*point):
+                # Preserve the invalid dimension so the user can correct it.
+                # Even grid rounding must not pull an outside click onto the bed.
+                self.pointer = point
+            else:
+                self.pointer = self.view._snap_machine_point(point)
+            self.size_requested = False
         self.view.viewport().update()
 
     def press(self, event: QtGui.QMouseEvent) -> None:
@@ -71,6 +84,7 @@ class CenterSketch:
             if self.pointer is not None:
                 self.center = self.pointer
                 self.press_position = position
+                self.view.sketchDraftChanged.emit(True)
         else:
             self._commit()
 
@@ -84,6 +98,8 @@ class CenterSketch:
     def _entry_error(self) -> str:
         if not self.entry:
             return ""
+        if len(self.entry) > 16:
+            return "Use at most 16 characters"
         if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", self.entry):
             return "Use a decimal in mm"
         if float(self.entry) < self.view._MINIMUM_DRAW_SIZE_MM:
@@ -105,13 +121,23 @@ class CenterSketch:
         area = self.view.workspace_scene.work_area
         return area.contains(bounds.x_min, bounds.y_min) and area.contains(bounds.x_max, bounds.y_max)
 
+    def _size_error(self, bounds: Bounds) -> str:
+        if error := self._entry_error():
+            return error
+        if not self._fits(bounds):
+            return "Outside work area"
+        if self.size_requested and not self.view._rectangle_bounds_are_drawable(bounds):
+            return f"Minimum {self.view._MINIMUM_DRAW_SIZE_MM:g} mm"
+        return ""
+
     def _commit(self) -> None:
-        if self._entry_error():
-            return
+        self.size_requested = True
         bounds = self._bounds()
-        if self._fits(bounds) and self.view._rectangle_bounds_are_drawable(bounds):
-            self.view.cancel_shape_draft()
-            self.view.sketchCreated.emit(self.view.creation_tool, bounds, self.link_id)
+        if self._size_error(bounds):
+            self.view.viewport().update()
+            return
+        self.view.cancel_shape_draft()
+        self.view.sketchCreated.emit(self.view.creation_tool, bounds, self.link_id)
 
     def type_dimension(self, event: QtGui.QKeyEvent) -> bool:
         if self.center is None:
@@ -155,12 +181,9 @@ class CenterSketch:
         painter.save()
         if self.center:
             b = self._bounds()
-            if self._entry_error():
+            if error := self._size_error(b):
                 color = QtGui.QColor("#E34A33")
-                label = self._entry_error()
-            elif not self._fits(b):
-                color = QtGui.QColor("#E34A33")
-                label = "Outside work area"
+                label = error
             elif self.link_id:
                 label = "Center linked"
             dims = f"Ø {b.width:.3f}" if self.circle else f"{b.width:.3f} × {b.height:.3f}"

@@ -228,3 +228,152 @@ def test_live_resize_preserves_center_and_roundness_without_mutating_document(ca
     assert view._object_transform_overlay is None
     view.set_creation_tool(None)
     assert view._object_transform_overlay.object_id == circle.id
+
+
+def linked_pair(view, doc):
+    rect = doc.add_object(SceneObject.rectangle(
+        doc.active_layer_id, center=(40, 40), width_mm=40, height_mm=30, is_sketch_guide=True,
+    ))
+    hole = doc.add_object(SceneObject.circle(
+        doc.active_layer_id, center=(40, 40), diameter_mm=6, sketch_center_id=rect.id,
+    ))
+    view.set_document(doc)
+    view.set_creation_tool(None)
+    view.select_objects([rect.id])
+    return rect, hole
+
+
+@pytest.mark.parametrize("cancel", ["action", "escape", "right_click", "tool"])
+@pytest.mark.parametrize("operation", ["move", "resize"])
+def test_cancel_restores_both_items_and_ignores_late_release(canvas, operation, cancel):
+    view, doc, commits = canvas
+    rect, hole = linked_pair(view, doc)
+    before_revision = doc.revision
+    view.objectMoveCommitted.connect(lambda *args: commits.append(args))
+    view.objectTransformCommitted.connect(lambda *args: commits.append(args))
+    handles = view._object_transform_overlay.resize_handles
+    start = point(view, 30, 40) if operation == "move" else view.mapFromScene(handles["top_right"].scenePos())
+    end = start + QtCore.QPoint(80, -30)
+    viewport = view.viewport()
+    QtTest.QTest.mousePress(viewport, LEFT, pos=start)
+    QtTest.QTest.mouseMove(viewport, end, 10)
+    center = QtCore.QPointF(40, -40)
+    assert view._items_by_id[rect.id].pos() != center
+    assert view._items_by_id[hole.id].pos() == view._items_by_id[rect.id].pos()
+    if cancel == "action":
+        view.cancel_authoring_interaction()
+    elif cancel == "escape":
+        QtTest.QTest.keyClick(view, KEY.Key_Escape)
+    elif cancel == "right_click":
+        QtTest.QTest.mouseClick(viewport, QtCore.Qt.MouseButton.RightButton, pos=end)
+    else:
+        view.set_creation_tool("circle")
+    QtTest.QTest.mouseRelease(viewport, LEFT, pos=end)
+    assert not commits
+    assert view.workspace_scene.mouseGrabberItem() is None
+    assert view._items_by_id[rect.id].pos() == center
+    assert view._items_by_id[rect.id].path().boundingRect().width() == 40
+    assert view._items_by_id[hole.id].pos() == center
+    assert view._items_by_id[hole.id].path().boundingRect().width() == 6
+    assert doc.revision == before_revision
+    if cancel == "tool":
+        # The old release must not become the new tool's first click.
+        assert view.creation_tool == "circle" and not view.sketch_draft_active
+        click(view, 40, 40)
+        QtTest.QTest.keyClicks(view, "6")
+        QtTest.QTest.keyClick(view, KEY.Key_Return)
+        assert commits == [("circle", Bounds(37, 37, 43, 43), rect.id)]
+
+
+@pytest.mark.parametrize("start,end", [((43, 43), (43, 43)), ((44, 43), (44, 43)), ((44, 43), (43, 43))])
+def test_linked_center_does_not_grow_a_circle_from_grid_rounding(canvas, start, end):
+    view, doc, commits = canvas
+    rect = doc.add_object(SceneObject.rectangle(doc.active_layer_id, center=(43, 43)))
+    view.set_document(doc)
+    view.set_snap_step(10)
+    click(view, *start)
+    assert view._sketch.link_id == rect.id
+    hover(view, *end)
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    click(view, *end)
+    assert not commits
+    assert view._sketch._bounds().width == 0
+    QtTest.QTest.keyClicks(view, "6")
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert commits == [("circle", Bounds(40, 40, 46, 46), rect.id)]
+
+
+@pytest.mark.parametrize("tool", ["circle", "center_rectangle"])
+@pytest.mark.parametrize("drag", [False, True])
+def test_outside_pointer_cannot_commit_a_clipped_shape(canvas, tool, drag):
+    view, _, commits = canvas
+    view.set_creation_tool(tool)
+    view.set_snap_step(10)
+    start, end = point(view, 70, 50), point(view, 104, 50 if tool == "circle" else 60)
+    viewport = view.viewport()
+    if drag:
+        QtTest.QTest.mousePress(viewport, LEFT, pos=start)
+        QtTest.QTest.mouseMove(viewport, end)
+        QtTest.QTest.mouseRelease(viewport, LEFT, pos=end)
+    else:
+        QtTest.QTest.mouseClick(viewport, LEFT, pos=start)
+        QtTest.QTest.mouseClick(viewport, LEFT, pos=end)
+    assert not commits and view.sketch_draft_active
+    assert not view._sketch._fits(view._sketch._bounds())
+    assert not viewport.grab().isNull()
+    click(view, 90, 50 if tool == "circle" else 60)
+    assert len(commits) == 1
+    assert commits[0][1].width == 40
+
+
+def test_overlong_dimension_requires_visible_correction(canvas):
+    view, _, commits = canvas
+    click(view, 50, 50)
+    QtTest.QTest.keyClicks(view, "00000000000000062")
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert not commits and view.sketch_draft_active
+    assert "16" in view._sketch._entry_error()
+    QtTest.QTest.keyClick(view, KEY.Key_Backspace)
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert commits == [("circle", Bounds(47, 47, 53, 53), None)]
+
+
+def test_same_pixel_qt_double_click_and_draft_state_notifications(canvas):
+    view, doc, commits = canvas
+    rect = doc.add_object(SceneObject.rectangle(doc.active_layer_id, center=(43.125, 43.375)))
+    view.set_document(doc)
+    view.set_snap_step(10)
+    changes = []
+    view.sketchDraftChanged.connect(changes.append)
+    click(view, 43.125, 43.375)
+    same = point(view, 43.125, 43.375)
+    QtTest.QTest.mouseDClick(view.viewport(), LEFT, pos=same)
+    assert not commits and changes == [True]
+    assert "Minimum" in view._sketch._size_error(view._sketch._bounds())
+    QtTest.QTest.mouseClick(view.viewport(), QtCore.Qt.MouseButton.RightButton, pos=same)
+    assert not commits and changes == [True, False]
+    view.set_creation_tool("circle")
+    click(view, 43.125, 43.375)
+    QtTest.QTest.keyClicks(view, "6")
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert commits == [("circle", Bounds(40.125, 40.375, 46.125, 46.375), rect.id)]
+    assert changes == [True, False, True, False]
+    view.cancel_shape_draft()
+    assert changes == [True, False, True, False]
+
+
+@pytest.mark.parametrize("tool", ["circle", "center_rectangle"])
+def test_typed_oversize_rejected_with_inline_error_and_correctable(canvas, tool):
+    view, _, commits = canvas
+    view.set_creation_tool(tool)
+    click(view, 95, 95)
+    if tool == "center_rectangle":
+        QtTest.QTest.keyClicks(view, "6")
+        QtTest.QTest.keyClick(view, KEY.Key_Return)
+    QtTest.QTest.keyClicks(view, "64")
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert not commits and view.sketch_draft_active
+    assert "Outside" in view._sketch._size_error(view._sketch._bounds())
+    QtTest.QTest.keyClick(view, KEY.Key_Backspace)
+    QtTest.QTest.keyClick(view, KEY.Key_Return)
+    assert commits == [(tool, Bounds(92, 92, 98, 98), None)]

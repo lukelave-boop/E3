@@ -106,7 +106,7 @@ def test_explicit_outline_layer_reassignment_and_undo_are_allowed(linked):
     document, _source, vector, history = linked
     original_layer = vector.layer_id
     history.execute(RemoveLayerCommand(
-        document, original_layer, reassign_to=document.active_layer_id,
+        document, original_layer, reassign_to=document.active_layer_id, confirm_output_change=True,
     ))
     assert vector.layer_id == document.active_layer_id
     history.undo()
@@ -116,7 +116,11 @@ def test_explicit_outline_layer_reassignment_and_undo_are_allowed(linked):
 
 def test_removing_outline_layer_into_disabled_fallback_is_allowed(linked):
     document, _source, vector, history = linked
-    document.get_layer(document.active_layer_id).output_enabled = False
+    fallback = document.get_layer(document.active_layer_id)
+    fallback.output_enabled = False
+    with pytest.raises(ValueError, match="increase power"):
+        RemoveLayerCommand(document, vector.layer_id)
+    fallback.power_percent = 0
     history.execute(RemoveLayerCommand(document, vector.layer_id))
     assert vector not in document.visible_output_objects()
 

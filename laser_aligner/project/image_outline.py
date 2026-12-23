@@ -167,7 +167,7 @@ class AddOutlineCommand(Command):
         self.layer = OperationLayer(
             name=f"{source.name} outline", color=document.next_layer_color(),
             mode=LayerMode.LINE, power_percent=0.0, output_enabled=False,
-            visible=True, priority=len(document.layers),
+            visible=True, priority=document.next_layer_priority(),
         )
         self.item = SceneObject.native_path(
             self.layer.id, geometry, name=f"{source.name} outline",

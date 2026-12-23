@@ -6,6 +6,7 @@ import copy
 from pathlib import Path
 
 from ..project import FunctionalCommand, OperationLayer, ProjectDocument
+from ..project.model import LayerOutputChangeError
 from ..storage import atomic_write_json, default_user_data_dir, strict_json_loads
 
 
@@ -74,13 +75,16 @@ class LayerProfileStore:
 
 def load_profile_command(
     document: ProjectDocument, profile: dict, scope: tuple[str, str],
+    *, confirm_output_change: bool = False,
 ) -> FunctionalCommand:
     if profile.get("scope") != list(scope):
         raise ValueError("This profile belongs to a different machine or tool head.")
     layers = validated_layers(profile.get("layers"))
     by_id = {layer.id: layer for layer in layers}
     mapping = {}
-    used = {item.layer_id for item in document.objects}
+    used = {}
+    for item in document.objects:
+        used.setdefault(item.layer_id, []).append(item)
     for current in document.layers:
         if current.id not in used:
             continue
@@ -96,19 +100,36 @@ def load_profile_command(
             )
     if len(set(mapping.values())) != len(mapping):
         raise ValueError("Profile would combine used layers. Reassign their objects first.")
+    # Matching identifiers do not imply matching power or visibility settings.
+    warnings = []
+    for old_id, new_id in mapping.items():
+        try:
+            document.validate_layer_transfer(
+                used[old_id], by_id[new_id], confirm_output_change=confirm_output_change,
+            )
+        except LayerOutputChangeError as exc:
+            warnings.append(str(exc))
+    if warnings:
+        raise LayerOutputChangeError("\n".join(warnings))
+
+    def assignments() -> dict[str, tuple[str, bool, bool]]:
+        return {obj.id: (obj.layer_id, obj.is_output_geometry, obj.visible) for obj in document.objects}
+
     before = copy.deepcopy(document.layers)
-    assignments = {item.id: item.layer_id for item in document.objects}
+    original = assignments()
 
     def redo() -> None:
+        if document.layers != before or assignments() != original:
+            raise LayerOutputChangeError("The artwork or layers changed. Review the profile again.")
         document.layers = copy.deepcopy(layers)
         for item in document.objects:
-            item.layer_id = mapping[assignments[item.id]]
+            item.layer_id = mapping[item.layer_id]
         document.touch()
 
     def undo() -> None:
         document.layers = copy.deepcopy(before)
         for item in document.objects:
-            item.layer_id = assignments[item.id]
+            item.layer_id = original[item.id][0]
         document.touch()
 
     return FunctionalCommand("Load layer profile", redo, undo)
