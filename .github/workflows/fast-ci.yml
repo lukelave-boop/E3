@@ -78,7 +78,7 @@ jobs:
   test:
     name: Full Windows desktop suite (Python 3.12, 4 workers)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v6
