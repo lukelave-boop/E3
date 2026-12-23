@@ -357,9 +357,9 @@ def test_schema_mismatch_is_rejected(schema: object):
 
 def test_newer_project_schema_is_rejected_without_downconversion():
     payload = ProjectDocument.new().to_dict()
-    payload["schema_version"] = 7
+    payload["schema_version"] = 8
 
-    with pytest.raises(ProjectFormatError, match="Unsupported project schema 7"):
+    with pytest.raises(ProjectFormatError, match="Unsupported project schema 8"):
         ProjectDocument.from_dict(payload)
 
 

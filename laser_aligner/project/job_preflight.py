@@ -21,14 +21,13 @@ from typing import TYPE_CHECKING
 from ..air_assist import AirAssistCommands
 from ..config import WorkArea
 from .model import (
-    OBJECT_ROLE_KEY,
-    STOCK_BOUNDARY_ROLE,
     Bounds,
     CoordinateSpace,
     LayerMode,
     ObjectKind,
     OperationLayer,
     ProjectDocument,
+    ProjectFormatError,
     SceneObject,
 )
 from .path_geometry import PathCubicSegment, PathFillRule, PathLineSegment
@@ -43,6 +42,7 @@ from .planner_limits import (
 )
 from .raster_asset import RasterAssetMetadata, probe_raster_asset
 from .raster_scan import project_scan_angle, scan_cos_sin
+from .sketch import validate_sketch_links
 
 if TYPE_CHECKING:
     from ..calibration.support import HoneycombCoordinateFrame
@@ -1124,14 +1124,6 @@ def _image_scan_counts(
     )
 
 
-def _output_object(item: SceneObject) -> bool:
-    metadata = item.metadata
-    return not (
-        isinstance(metadata, Mapping)
-        and metadata.get(OBJECT_ROLE_KEY) == STOCK_BOUNDARY_ROLE
-    )
-
-
 def _valid_transform(item: SceneObject) -> tuple[bool, str]:
     transform = item.transform
     for name in ("x_mm", "y_mm", "rotation_deg"):
@@ -1570,10 +1562,12 @@ def _build_job_preflight_report(
     enabled_pairs: list[tuple[SceneObject, OperationLayer]] = []
     simple_bounds: list[tuple[SceneObject, Bounds]] = []
     deferred_bounds = 0
+    can_validate_sketch = True
     for item in objects:
         _raise_if_cancelled()
         layer = layer_by_id.get(item.layer_id)
         if layer is None:
+            can_validate_sketch = False
             add(
                 "object.layer_missing",
                 PreflightSeverity.BLOCKER,
@@ -1592,6 +1586,7 @@ def _build_job_preflight_report(
             )
         transform_valid, invalid_field = _valid_transform(item)
         if not transform_valid:
+            can_validate_sketch = False
             add(
                 "object.transform_invalid",
                 PreflightSeverity.BLOCKER,
@@ -1609,9 +1604,19 @@ def _build_job_preflight_report(
                     finding_context={"object_id": item.id, "field": field_name},
                 )
 
+        if not isinstance(item.metadata, Mapping):
+            can_validate_sketch = False
+            add(
+                "object.setting_invalid",
+                PreflightSeverity.BLOCKER,
+                "Invalid object setting",
+                f"Object {item.name!r} has invalid metadata.",
+                finding_context={"object_id": item.id, "field": "metadata"},
+            )
+            continue
         enabled = (
             item.visible is True
-            and _output_object(item)
+            and item.is_output_geometry
             and layer.visible is True
             and layer.output_enabled is True
         )
@@ -1702,12 +1707,26 @@ def _build_job_preflight_report(
                         },
                     )
 
+    if can_validate_sketch:
+        try:
+            validate_sketch_links(objects, objects)
+        except ProjectFormatError as exc:
+            add(
+                "object.sketch_invalid",
+                PreflightSeverity.BLOCKER,
+                "Invalid sketch geometry",
+                str(exc),
+            )
+
     if not enabled_pairs:
+        message = "The project contains no visible output object on an enabled visible layer."
+        if any(item.is_sketch_guide is True for item in objects):
+            message += " Sketch guides produce no output. Assign Raster, Vector or Cut and review the layer in Cuts."
         add(
             "output.none_enabled",
             PreflightSeverity.BLOCKER,
             "No enabled output geometry",
-            "The project contains no visible output object on an enabled visible layer.",
+            message,
         )
 
     enabled_geometry_layer_ids = {

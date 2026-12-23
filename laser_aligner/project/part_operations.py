@@ -135,6 +135,7 @@ class PartOperationsCommand(Command):
         self._pieces: dict[str, tuple[SceneObject, ...]] = {}
         originals: dict[str, SceneObject] = {}
         source_layers = {layer.id: layer for layer in project.layers}
+        center_targets = {item.sketch_center_id for item in project.objects if item.sketch_center_id}
         for source in project.objects:
             if source.id not in by_object:
                 continue
@@ -146,7 +147,23 @@ class PartOperationsCommand(Command):
             if outline and outline["linked"]:
                 raise ValueError("Detach the linked image outline before assigning parts")
             originals[source.id] = source
-            self._pieces[source.id] = _split(source, by_object[source.id], layers)
+            choices = by_object[source.id]
+            if source.is_sketch_guide or source.is_sketch_circle or source.id in center_targets:
+                # Sketch primitives have a single contour. Replacing their IDs
+                # would break a center reference on either side of the edit.
+                if choices.keys() != {0} or source.kind not in {ObjectKind.RECTANGLE, ObjectKind.ELLIPSE}:
+                    raise ValueError("Select the whole sketch circle or rectangle to assign an operation")
+                self._pieces[source.id] = (
+                    replace(
+                        source,
+                        layer_id=layers[choices[0]].id,
+                        is_sketch_guide=False,
+                        transform=source.transform.copy(),
+                        group_id=None,
+                    ),
+                )
+            else:
+                self._pieces[source.id] = _split(source, choices, layers)
         if by_object.keys() != self._pieces.keys():
             raise ValueError("The selected object no longer exists")
         self._originals = deepcopy(originals)

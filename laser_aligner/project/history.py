@@ -175,35 +175,22 @@ class RemoveLayerCommand(Command):
         reassign_to: str | None = None,
         description: str = "Remove layer",
     ) -> None:
-        if len(document.layers) <= 1:
-            raise ValueError("A project must contain at least one layer")
-        layer = document.get_layer(layer_id)
         self.document = document
+        self._reassign_to = reassign_to
+        self.fallback_id = document.layer_removal_target(layer_id, reassign_to)
+        layer = document.get_layer(layer_id)
         self.layer = OperationLayer.from_dict(layer.to_dict())
         self.index = document.layers.index(layer)
-        self.fallback_id = reassign_to or next(
-            candidate.id for candidate in document.layers if candidate.id != layer_id
-        )
-        document.get_layer(self.fallback_id)
-        self.object_ids = [item.id for item in document.objects if item.layer_id == layer_id]
-        from .image_outline import validate_outline_metadata
-
-        if reassign_to is None and document.get_layer(self.fallback_id).output_enabled and any(
-            validate_outline_metadata(document.get_object(object_id)) is not None
-            for object_id in self.object_ids
-        ):
-            raise ValueError(
-                "Assign the image outline to a reviewed operation explicitly before removing its layer"
-            )
+        self.object_ids: list[str] = []
         self.description = description
 
     def redo(self) -> None:
         layer = self.document.get_layer(self.layer.id)
-        for object_id in self.object_ids:
-            self.document.get_object(object_id).layer_id = self.fallback_id
+        self.object_ids = [item.id for item in self.document.objects if item.layer_id == layer.id]
         self.index = self.document.layers.index(layer)
-        self.document.layers.pop(self.index)
-        self.document.touch()
+        # Recheck the live destination on redo. An automatic choice is never an explicit assignment.
+        self.document.remove_layer(layer.id, self._reassign_to)
+        self.fallback_id = self._reassign_to or self.document.active_layer_id
 
     def undo(self) -> None:
         if any(layer.id == self.layer.id for layer in self.document.layers):
@@ -270,6 +257,23 @@ class AddObjectCommand(Command):
         _, self._actual_index = self.document.remove_object(self.item.id)
 
 
+def _insert_validated_batch(
+    document: ProjectDocument,
+    records: Iterable[tuple[SceneObject, int]],
+    detached_centers: Mapping[str, str] | None = None,
+) -> None:
+    """Insert a preflighted batch together, even if a circle precedes its parent."""
+    changed = False
+    for item, index in records:
+        document.objects.insert(index, item)
+        changed = True
+    if detached_centers:
+        for object_id, parent_id in detached_centers.items():
+            document.get_object(object_id).sketch_center_id = parent_id
+    if changed:
+        document.touch()
+
+
 class AddObjectsCommand(Command):
     """Add a collection of objects as one undoable operation."""
 
@@ -295,19 +299,11 @@ class AddObjectsCommand(Command):
             start = max(0, min(self.index, len(self.document.objects)))
             records = [(item, start + offset) for offset, item in enumerate(self.items)]
         self.document.validate_object_additions(self.items)
-        self._indices = []
-        for item, index in records:
-            self.document.add_object(item, index)
-            self._indices.append(self.document.objects.index(item))
+        _insert_validated_batch(self.document, records)
+        self._indices = [index for _, index in records]
 
     def undo(self) -> None:
-        records = sorted(
-            zip(self.items, self._indices, strict=True),
-            key=lambda record: record[1],
-            reverse=True,
-        )
-        for item, _ in records:
-            self.document.remove_object(item.id)
+        self.document.remove_objects(item.id for item in self.items)
 
 
 class RemoveObjectsCommand(Command):
@@ -324,33 +320,16 @@ class RemoveObjectsCommand(Command):
         from .image_outline import source_removal_detachments
 
         self._detached_links = source_removal_detachments(document, self.object_ids)
+        self._detached_centers: dict[str, str] = {}
 
     def redo(self) -> None:
-        if not self._removed:
-            records = [
-                (self.document.get_object(object_id), self.document.objects.index(self.document.get_object(object_id)))
-                for object_id in self.object_ids
-            ]
-            for object_id in self._detached_links:
-                self.document.get_object(object_id).metadata["image_outline"]["linked"] = False
-            for item, index in sorted(records, key=lambda record: record[1], reverse=True):
-                self.document.objects.pop(index)
-                self._removed.append((item, index))
-            self._removed.sort(key=lambda record: record[1])
-            if self._removed:
-                self.document.touch()
-            return
-        for item, _ in self._removed:
-            self.document.get_object(item.id)
+        self._removed, self._detached_centers = self.document.remove_objects(self.object_ids)
         for object_id in self._detached_links:
             self.document.get_object(object_id).metadata["image_outline"]["linked"] = False
-        for item, _ in sorted(self._removed, key=lambda record: record[1], reverse=True):
-            self.document.remove_object(item.id)
 
     def undo(self) -> None:
         self.document.validate_object_additions(item for item, _ in self._removed)
-        for item, index in self._removed:
-            self.document.add_object(item, index)
+        _insert_validated_batch(self.document, self._removed, self._detached_centers)
         for object_id, metadata in self._detached_links.items():
             self.document.get_object(object_id).metadata = copy.deepcopy(metadata)
 
@@ -378,6 +357,7 @@ class ReplaceObjectsCommand(Command):
         from .image_outline import source_removal_detachments
 
         self._detached_links = source_removal_detachments(document, self.removed_ids)
+        self._detached_centers: dict[str, str] = {}
 
     def redo(self) -> None:
         if not self._removed:
@@ -402,24 +382,22 @@ class ReplaceObjectsCommand(Command):
         )
         for object_id in self._detached_links:
             self.document.get_object(object_id).metadata["image_outline"]["linked"] = False
-        for item, _ in reversed(self._removed):
-            self.document.remove_object(item.id)
+        _, self._detached_centers = self.document.remove_objects(self.removed_ids)
         insertion = min(
             self._insertion_index or 0,
             len(self.document.objects),
         )
-        for offset, item in enumerate(self.items):
-            self.document.add_object(item, insertion + offset)
+        _insert_validated_batch(
+            self.document, ((item, insertion + offset) for offset, item in enumerate(self.items)),
+        )
 
     def undo(self) -> None:
         self.document.validate_object_additions(
             (item for item, _ in self._removed),
             replacing_ids=(item.id for item in self.items),
         )
-        for item in reversed(self.items):
-            self.document.remove_object(item.id)
-        for item, index in self._removed:
-            self.document.add_object(item, index)
+        self.document.remove_objects(item.id for item in self.items)
+        _insert_validated_batch(self.document, self._removed, self._detached_centers)
         for object_id, metadata in self._detached_links.items():
             self.document.get_object(object_id).metadata = copy.deepcopy(metadata)
 
@@ -493,7 +471,7 @@ class UpdateObjectShapeCommand(Command):
 
         self.after_transform = validated.transform.copy()
         self.after_geometry = copy.deepcopy(validated.geometry)
-        from .image_outline import linked_transform_updates
+        from .sketch import linked_transform_updates
 
         self._linked_after = linked_transform_updates(
             document, {self.object_id: self.after_transform},
@@ -565,7 +543,7 @@ class UpdateTransformsCommand(Command):
         description: str = "Transform objects",
     ) -> None:
         self.document = document
-        from .image_outline import linked_transform_updates
+        from .sketch import linked_transform_updates
 
         self.after = linked_transform_updates(document, transforms, allow_linked_driver=True)
         self.before = {
@@ -712,6 +690,34 @@ class ReorderObjectsCommand(Command):
         self._apply(self.before)
 
 
+class DetachSketchCenterCommand(Command):
+    """Remove the center relationship without changing either shape."""
+
+    description = "Detach circle center"
+
+    def __init__(self, document: ProjectDocument, object_id: str) -> None:
+        self.document = document
+        self.object_id = object_id
+        item = document.get_object(object_id)
+        if item.sketch_center_id is None:
+            raise ValueError("Select a circle linked to a rectangle")
+        if item.locked:
+            raise ValueError("Unlock the circle before detaching its center")
+        self.parent_id = item.sketch_center_id
+
+    def redo(self) -> None:
+        self.document.get_object(self.object_id).sketch_center_id = None
+        self.document.touch()
+
+    def undo(self) -> None:
+        item = self.document.get_object(self.object_id)
+        restored = copy.copy(item)
+        restored.sketch_center_id = self.parent_id
+        self.document.validate_object_additions([restored], replacing_ids=[item.id])
+        item.sketch_center_id = self.parent_id
+        self.document.touch()
+
+
 class AssignLayerCommand(Command):
     def __init__(
         self,
@@ -719,22 +725,29 @@ class AssignLayerCommand(Command):
         object_ids: Iterable[str],
         layer_id: str,
         description: str = "Assign layer",
+        *,
+        promote_guides: bool = False,
     ) -> None:
         self.document = document
         self.object_ids = list(dict.fromkeys(object_ids))
         self.layer_id = layer_id
+        self.promote_guides = promote_guides
+        self._guides = {key for key in self.object_ids if document.get_object(key).is_sketch_guide}
         self.before = {
             object_id: document.get_object(object_id).layer_id for object_id in self.object_ids
         }
         self.description = description
 
     def redo(self) -> None:
-        self.document.assign_layer(self.object_ids, self.layer_id)
+        self.document.assign_layer(self.object_ids, self.layer_id, promote_guides=self.promote_guides)
 
     def undo(self) -> None:
         changed = False
         for object_id, layer_id in self.before.items():
             item = self.document.get_object(object_id)
+            if self.promote_guides and object_id in self._guides and not item.is_sketch_guide:
+                item.is_sketch_guide = True
+                changed = True
             if item.layer_id != layer_id:
                 item.layer_id = layer_id
                 changed = True
@@ -761,9 +774,8 @@ class DuplicateObjectsCommand(Command):
             self.duplicates = self.document.duplicate_objects(self.object_ids, self.offset_mm)
         else:
             self.document.validate_object_additions(self.duplicates)
-            for item in self.duplicates:
-                self.document.add_object(item)
+            self.document.objects.extend(self.duplicates)
+            self.document.touch()
 
     def undo(self) -> None:
-        for item in reversed(self.duplicates):
-            self.document.remove_object(item.id)
+        self.document.remove_objects(item.id for item in self.duplicates)

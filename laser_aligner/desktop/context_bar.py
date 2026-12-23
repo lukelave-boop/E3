@@ -20,6 +20,7 @@ class ContextPropertyBar(QtWidgets.QWidget):
     _COMPACT_SPIN_WIDTH_PX = 68
     _MINIMUM_SIZE_MM = 0.001
 
+    guideOperationRequested = QtCore.Signal(str)
     transformEdited = QtCore.Signal(str, object)
     rectangleShapeEdited = QtCore.Signal(str, object, float)
 
@@ -33,6 +34,7 @@ class ContextPropertyBar(QtWidgets.QWidget):
 
         self._object_id: str | None = None
         self._rectangle_selected = False
+        self._circle_selected = False
         self._base_width_mm = 0.0
         self._base_height_mm = 0.0
         self._source_transform: Transform | None = None
@@ -61,6 +63,17 @@ class ContextPropertyBar(QtWidgets.QWidget):
             QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.selection_summary)
+
+        self.guide_button = QtWidgets.QToolButton()
+        self.guide_button.setObjectName("sketchGuideOperation")
+        self.guide_button.setAccessibleName("Assign guide operation")
+        self.guide_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QtWidgets.QMenu(self.guide_button)
+        for name, detail in (("Raster", "engrave area"), ("Vector", "engrave outline"), ("Cut", "cut outline")):
+            action = menu.addAction(f"{name} — {detail}")
+            action.triggered.connect(lambda checked=False, op=name: self.guideOperationRequested.emit(op))
+        self.guide_button.setMenu(menu)
+        layout.addWidget(self.guide_button)
 
         separator = QtWidgets.QFrame()
         separator.setObjectName("contextPropertySeparator")
@@ -286,6 +299,7 @@ class ContextPropertyBar(QtWidgets.QWidget):
 
             for label, normal_text, compact_text in self._field_labels:
                 label.setText(compact_text if self._compact else normal_text)
+            self._set_width_label()
             self.units_label.setText("U" if self._compact else "Units")
             for spin in self._spins:
                 normal_suffix = str(spin.property("contextNormalSuffix") or "")
@@ -312,7 +326,7 @@ class ContextPropertyBar(QtWidgets.QWidget):
             # Keep both unit letters visible alongside the explicit dropdown
             # gutter, including when the property bar uses its compact layout.
             self.units_combo.setFixedWidth(max(
-                72, self.units_combo.fontMetrics().horizontalAdvance("mm") + 48,
+                72 if compact else 88, self.units_combo.fontMetrics().horizontalAdvance("mm") + 48,
                 self.units_combo.sizeHint().width(),
             ))
             self.updateGeometry()
@@ -385,6 +399,14 @@ class ContextPropertyBar(QtWidgets.QWidget):
         button.setToolTip(tooltip)
         return button
 
+    def _set_width_label(self) -> None:
+        name = "Diameter" if self._circle_selected else "Width"
+        self.width_label.setText(("Ø" if self._circle_selected else "W") if self._compact else name)
+        self.width_label.setToolTip(name)
+        self.width_spin.setAccessibleName(name)
+        self.width_spin.setAccessibleDescription(f"{name} in the selected display units")
+        self.width_spin.setToolTip(f"{name} of the selected object")
+
     def clear_selection(self) -> None:
         self.set_selection([])
 
@@ -407,7 +429,23 @@ class ContextPropertyBar(QtWidgets.QWidget):
             # The strip never disappears. Disabled zero-value controls preserve
             # the spatial model and mirror established laser-editor behavior.
             self.editor.setVisible(True)
+            guides = bool(selected) and all(item.is_sketch_guide for item in selected)
+            self.selection_summary.setVisible(not guides)
+            self.guide_button.setVisible(guides)
+            self.guide_button.setEnabled(guides and not any(item.locked for item in selected))
+            self.guide_button.setText("Guide" if editable else f"{len(selected)} guides")
+            self.guide_button.setToolTip(
+                "Guides have no laser output. Choose an operation to create a new layer with output off."
+            )
             self.editor.setEnabled(editable)
+            self._circle_selected = editable and selected[0].is_sketch_circle
+            linked = editable and selected[0].sketch_center_id is not None
+            self.x_spin.setEnabled(not linked)
+            self.y_spin.setEnabled(not linked)
+            self._set_width_label()
+            self.height_field.setVisible(not self._circle_selected)
+            self.scale_y_field.setVisible(not self._circle_selected)
+            self.aspect_lock.setVisible(not self._circle_selected)
             self.corner_radius_field.setVisible(self._rectangle_selected)
             self.corner_radius_spin.setEnabled(self._rectangle_selected)
             self._set_dimension_minimum(editable)
@@ -644,7 +682,7 @@ class ContextPropertyBar(QtWidgets.QWidget):
                 source.width_mm,
             ),
             height_mm=self._metric_value_or_source(
-                self.height_spin,
+                self.width_spin if self._circle_selected else self.height_spin,
                 source.height_mm,
             ),
             rotation_deg=self._plain_value_or_source(

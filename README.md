@@ -1,5 +1,13 @@
 # Laser Camera Aligner / E3 Positioning System
 
+## Sketch on the workpiece
+
+Use **Circle** or **Center rect** on the drawing toolbar. Click the center, then
+click the edge or corner. You can also type dimensions in millimetres. A circle
+can stay centered on a rectangle as it moves or resizes. New shapes from these
+two tools are guides. Select them and open **Guide** above the canvas to assign
+Raster, Vector or Cut. See [drawing centered guides](docs/DESKTOP_V1.md#draw-a-circle-or-center-rectangle).
+
 On an existing PC with an unlinked machine, choose **Help → Load Home from Pi**, confirm, and restart E3. The original machine and its settings stay separate. Choose **Help → Return to previous setup** and restart to switch back. Verify camera alignment before use.
 
 On first launch E3 searches private LAN adapters for Home. If the welcome screen appears, enter the Pi’s LAN IPv4 address and choose **Load Home from Pi** before creating a machine.

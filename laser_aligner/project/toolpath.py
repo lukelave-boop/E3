@@ -578,7 +578,7 @@ def _rounded_rectangle_points(
 
 
 def object_polylines(item: SceneObject) -> list[Polyline]:
-    if not item.visible:
+    if not item.visible or not item.is_output_geometry:
         return []
     if item.kind == ObjectKind.RECTANGLE:
         radius_mm = float(item.geometry.get("corner_radius_mm", 0.0))
@@ -2901,6 +2901,12 @@ def _stream_command_count(lines: Iterable[str]) -> int:
     return sum(1 for line in lines if line.partition(";")[0].strip())
 
 
+def _no_output_message(document: ProjectDocument, reason: str) -> str:
+    if any(item.is_sketch_guide for item in document.objects):
+        return f"{reason}. Sketch guides produce no output. Assign Raster, Vector or Cut and review the layer in Cuts."
+    return reason
+
+
 def _generate_project_gcode(
     document: ProjectDocument,
     laser: LaserSettings,
@@ -3311,7 +3317,7 @@ def _generate_project_gcode(
         all_controller_paths.extend(paths)
 
     if not all_paths:
-        raise ValueError("The project contains no enabled output paths")
+        raise ValueError(_no_output_message(document, "The project contains no enabled output paths"))
 
     if air_assist_commands is None and any(
         layer_plan.layer.air_assist
@@ -3858,7 +3864,7 @@ def generate_project_frame(
                 native_paths.append(native_path)
             paths.extend(_budgeted_object_polylines(item, point_budget))
     if not paths:
-        raise ValueError("The project contains no visible output geometry")
+        raise ValueError(_no_output_message(document, "The project contains no visible output geometry"))
     local_bounds = _bounds(paths)
     for geometry in native_paths:
         for curve_bounds in _iter_native_cubic_bounds(geometry):

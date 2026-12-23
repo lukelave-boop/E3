@@ -70,7 +70,7 @@ def is_stock_boundary(item: SceneObject) -> bool:
 def is_output_geometry(item: SceneObject) -> bool:
     """Return whether an object is eligible to produce laser output."""
 
-    return not is_stock_boundary(item)
+    return item.is_output_geometry
 
 
 def mark_stock_boundary(item: SceneObject) -> SceneObject:

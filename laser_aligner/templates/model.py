@@ -23,6 +23,7 @@ from ..project.path_geometry import (
     PathAffineTransform,
     flatten_native_path,
 )
+from ..project.sketch import validate_sketch_links
 
 TEMPLATE_SCHEMA_VERSION = 1
 TEMPLATE_EXTENSION = ".e3template"
@@ -405,6 +406,12 @@ class CutTemplate:
         if len(object_ids) != len(set(object_ids)):
             raise TemplateFormatError("Template object IDs must be unique")
         known_ids = set(object_ids)
+        if any(item.is_sketch_guide for item in self.objects):
+            raise TemplateFormatError("A cutting template cannot contain sketch guides")
+        try:
+            validate_sketch_links(self.objects, self.objects)
+        except ProjectFormatError as exc:
+            raise TemplateFormatError(f"Invalid template sketch: {exc}") from exc
         referenced_ids = [feature.object_id for feature in self.features if feature.object_id]
         if any(object_id not in known_ids for object_id in referenced_ids):
             raise TemplateFormatError("Template feature references an unknown object")
@@ -526,8 +533,12 @@ def template_from_project(
 
     objects: list[SceneObject] = []
     features: list[TemplateFeature] = []
+    visible_ids = {source.id for source in visible}
     for source in visible:
         item = SceneObject.from_dict(source.to_dict())
+        # A guide or disabled parent is not part of the reusable cut geometry.
+        if item.sketch_center_id not in visible_ids:
+            item.sketch_center_id = None
         item.transform = item.transform.copy(
             x_mm=item.transform.x_mm - origin_x,
             y_mm=item.transform.y_mm - origin_y,
@@ -583,11 +594,14 @@ def instantiate_template(
         if item.group_id is not None
     }
     output: list[SceneObject] = []
+    object_ids = {item.id: _new_id("object") for item in template.objects}
     for source in template.objects:
         item = SceneObject.from_dict(source.to_dict())
         local_x = item.transform.x_mm
         local_y = item.transform.y_mm
-        item.id = _new_id("object")
+        item.id = object_ids[source.id]
+        if item.sketch_center_id is not None:
+            item.sketch_center_id = object_ids[item.sketch_center_id]
         item.layer_id = layer_id
         item.group_id = group_ids.get(item.group_id)
         item.transform = item.transform.copy(

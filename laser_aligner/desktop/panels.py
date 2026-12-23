@@ -675,12 +675,16 @@ class TransformPanel(QtWidgets.QWidget):
     assignLayerRequested = QtCore.Signal(list, str)
     straightenRequested = QtCore.Signal()
     fitArcRequested = QtCore.Signal()
+    detachCenterRequested = QtCore.Signal(str)
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._object_id: str | None = None
         self._selected_ids: list[str] = []
         self._rectangle_selected = False
+        self._circle_selected = False
+        self._linked_center: tuple[float, float] | None = None
+        self._display_values: dict[QtWidgets.QDoubleSpinBox, tuple[float, float]] = {}
         self._updating = False
 
         layout = _panel_layout(self)
@@ -693,6 +697,12 @@ class TransformPanel(QtWidgets.QWidget):
         )
         self.summary.setToolTip(self.summary.text())
         layout.addWidget(self.summary)
+
+        self.detach_center = QtWidgets.QPushButton("Detach center")
+        self.detach_center.setToolTip("Remove the rectangle link without moving the circle.")
+        self.detach_center.clicked.connect(self._detach_center)
+        self.detach_center.hide()
+        layout.addWidget(self.detach_center)
 
         self.straighten_review = QtWidgets.QWidget()
         self.straighten_review.setObjectName("transformStraightenReview")
@@ -739,8 +749,12 @@ class TransformPanel(QtWidgets.QWidget):
         self.mirror_y.setToolTip("Mirror the selected object vertically.")
         _form_row(form, "Center X", self.x_spin)
         _form_row(form, "Center Y", self.y_spin)
-        _form_row(form, "Width", self.width_spin)
-        _form_row(form, "Height", self.height_spin)
+        self.width_label = QtWidgets.QLabel("Width")
+        self.width_label.setBuddy(self.width_spin)
+        self.height_label = QtWidgets.QLabel("Height")
+        self.height_label.setBuddy(self.height_spin)
+        form.addRow(self.width_label, self.width_spin)
+        form.addRow(self.height_label, self.height_spin)
         self.corner_radius_label = QtWidgets.QLabel("Corner radius")
         form.addRow(self.corner_radius_label, self.corner_radius_spin)
         self.corner_radius_label.setVisible(False)
@@ -784,6 +798,10 @@ class TransformPanel(QtWidgets.QWidget):
         spin.setSingleStep(1.0)
         spin.setSuffix(suffix)
         return spin
+
+    def _detach_center(self) -> None:
+        if self._object_id and self._linked_center is not None:
+            self.detachCenterRequested.emit(self._object_id)
 
     def set_document_layers(self, document: ProjectDocument) -> None:
         current = self.layer_combo.currentData()
@@ -905,6 +923,7 @@ class TransformPanel(QtWidgets.QWidget):
         self._rectangle_selected = bool(
             len(objects) == 1 and objects[0].kind == ObjectKind.RECTANGLE
         )
+        self._display_values.clear()
         self._updating = True
         try:
             enabled = len(objects) == 1
@@ -918,6 +937,18 @@ class TransformPanel(QtWidgets.QWidget):
                 self.mirror_y,
             ):
                 widget.setEnabled(enabled)
+            self._circle_selected = enabled and objects[0].is_sketch_circle
+            self.width_label.setText("Diameter" if self._circle_selected else "Width")
+            self.height_label.setVisible(not self._circle_selected)
+            self.height_spin.setVisible(not self._circle_selected)
+            linked = enabled and objects[0].sketch_center_id is not None
+            self._linked_center = (
+                (objects[0].transform.x_mm, objects[0].transform.y_mm) if linked else None
+            )
+            self.detach_center.setVisible(linked)
+            self.detach_center.setEnabled(linked and not objects[0].locked)
+            self.x_spin.setEnabled(enabled and not linked)
+            self.y_spin.setEnabled(enabled and not linked)
             self.corner_radius_label.setVisible(self._rectangle_selected)
             self.corner_radius_spin.setVisible(self._rectangle_selected)
             self.corner_radius_spin.setEnabled(self._rectangle_selected)
@@ -933,18 +964,24 @@ class TransformPanel(QtWidgets.QWidget):
                         self.layer_combo.setCurrentIndex(index)
                 return
             item = objects[0]
-            self._set_summary(f"{item.name} · {item.kind.value}")
+            description = "circle" if self._circle_selected else item.kind.value
+            if item.is_sketch_guide:
+                description = "Guide · no output"
+            if linked:
+                description += f" · centered on {document.get_object(item.sketch_center_id).name}"
+            self._set_summary(f"{item.name} · {description}")
             transform = item.transform
-            self.x_spin.setValue(transform.x_mm)
-            self.y_spin.setValue(transform.y_mm)
-            self.width_spin.setValue(transform.width_mm)
-            self.height_spin.setValue(transform.height_mm)
+            self._display_value(self.x_spin, transform.x_mm)
+            self._display_value(self.y_spin, transform.y_mm)
+            self._display_value(self.width_spin, transform.width_mm)
+            self._display_value(self.height_spin, transform.height_mm)
             self._update_corner_radius_limit()
             if self._rectangle_selected:
-                self.corner_radius_spin.setValue(
+                self._display_value(
+                    self.corner_radius_spin,
                     float(item.geometry.get("corner_radius_mm", 0.0))
                 )
-            self.rotation_spin.setValue(transform.rotation_deg)
+            self._display_value(self.rotation_spin, transform.rotation_deg)
             self.mirror_x.setChecked(transform.mirror_x)
             self.mirror_y.setChecked(transform.mirror_y)
             index = self.layer_combo.findData(item.layer_id)
@@ -952,6 +989,15 @@ class TransformPanel(QtWidgets.QWidget):
                 self.layer_combo.setCurrentIndex(index)
         finally:
             self._updating = False
+
+    def _display_value(self, spin: QtWidgets.QDoubleSpinBox, source: float) -> None:
+        spin.setValue(source)
+        self._display_values[spin] = (spin.value(), source)
+
+    def _edited_value(self, spin: QtWidgets.QDoubleSpinBox) -> float:
+        """Keep full precision in fields whose rounded display was left alone."""
+        displayed, source = self._display_values[spin]
+        return source if spin.value() == displayed else spin.value()
 
     def _update_corner_radius_limit(self, *args: Any) -> None:
         del args
@@ -962,18 +1008,19 @@ class TransformPanel(QtWidgets.QWidget):
         del args
         if self._updating or self._object_id is None:
             return
+        width = self._edited_value(self.width_spin)
         transform = Transform(
-            x_mm=self.x_spin.value(),
-            y_mm=self.y_spin.value(),
-            width_mm=self.width_spin.value(),
-            height_mm=self.height_spin.value(),
-            rotation_deg=self.rotation_spin.value(),
+            x_mm=self._linked_center[0] if self._linked_center else self._edited_value(self.x_spin),
+            y_mm=self._linked_center[1] if self._linked_center else self._edited_value(self.y_spin),
+            width_mm=width,
+            height_mm=width if self._circle_selected else self._edited_value(self.height_spin),
+            rotation_deg=self._edited_value(self.rotation_spin),
             mirror_x=self.mirror_x.isChecked(),
             mirror_y=self.mirror_y.isChecked(),
         )
         if self._rectangle_selected:
             radius = min(
-                self.corner_radius_spin.value(),
+                self._edited_value(self.corner_radius_spin),
                 min(transform.width_mm, transform.height_mm) / 2.0,
             )
             self.rectangleShapeEdited.emit(self._object_id, transform, radius)
@@ -3626,6 +3673,11 @@ class ObjectPanel(QtWidgets.QWidget):
                 item = QtWidgets.QTreeWidgetItem(
                     [scene_object.name, "", "", ""]
                 )
+                if scene_object.is_sketch_guide:
+                    item.setToolTip(0, "Guide only. Select it and choose Guide above the canvas to assign output.")
+                    font = item.font(0)
+                    font.setItalic(True)
+                    item.setFont(0, font)
                 item.setData(0, QtCore.Qt.ItemDataRole.UserRole, scene_object.id)
                 item.setData(1, QtCore.Qt.ItemDataRole.UserRole, layer.id)
                 item.setFlags(

@@ -1,5 +1,25 @@
 # Architecture
 
+## Centered sketch guides
+
+The desktop project pipeline owns sketches. The browser single-SVG pipeline
+is unchanged. The workspace holds an ephemeral CenterSketch gesture until
+commit. Shape creation uses the existing history stack. Project schema 7 adds
+an object-level sketch record with a guide flag, a circle flag and an optional
+rectangle center reference. Older schemas reject the new record. Projects
+without sketch records keep the schema 6 representation.
+
+A circle uses equal ellipse dimensions and stores its diameter separately from
+the rectangle dimensions. The project resolves center references for preview
+and committed transforms, preserving one undo step. A link requires an existing
+non-stock rectangle and coincident centers. Deletion detaches surviving circles,
+and duplication remaps references within the copied set.
+
+The output predicate excludes guides from project planning, framing and template
+export. The desktop Guide menu adds a disabled zero-power layer and promotes the
+selected guides as one undoable edit. Vector and Cut each use the existing Line
+mode. No machine settings, job allowlists or power permissions change.
+
 ## Home profile storage
 
 Profile validation stages config and data under a single temporary root. Extended Windows paths are used only for file operations. The optical identity and wire format remain unchanged. A user can opt in to a separate pi-home directory inside the installed version. The next launch selects that directory before loading credentials. Both configurations migrate with the installed version and the operator can switch back.

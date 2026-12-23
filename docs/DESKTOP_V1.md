@@ -1,5 +1,46 @@
 # E3 native desktop v1 foundation
 
+## Draw a circle or center rectangle
+
+Choose **Center rect** or **Circle** in the drawing toolbar. With the canvas
+focused, press **R** or **C** respectively. The existing **Alt+E** shortcut now
+selects Circle. The original **Rectangle** tool still draws between opposite corners.
+
+1. Click the center over the workpiece or artwork. Move to see the size.
+2. Click a corner for a rectangle or a point on the edge for a circle. You can
+   also drag from the center and release. To enter an exact size after placing
+   the center, type the diameter and press Enter. For a rectangle, type width,
+   press Enter, type height and press Enter. Use decimal millimetres while drawing.
+3. The tool stays active for another shape. Escape, right-click or choose Select
+   to stop drawing. An unfinished preview never creates an object.
+
+To put a 6 mm hole in an 80 × 40 mm rectangle, draw the rectangle, choose Circle
+and hover over the rectangle center. When the link indicator appears, click,
+type **6** and press Enter. Hold Shift at the first click for an independent
+circle. A background image does not acquire a link just because you draw over it.
+
+Choose Select to edit the rectangle. Drag a corner to change its size while
+keeping the opposite corner fixed. The hole follows the new center and keeps
+its diameter. Edit the circle’s **Diameter** separately. To move just the circle,
+select it and choose **Detach center** in **Shape**. Undo restores the link.
+Deleting the rectangle detaches retained circles. Duplicating both shapes links
+the copies to each other. A locked circle blocks changes that would move it.
+
+### Assign a guide to a job
+
+A dashed teal guide stays out of jobs, framing and cutting templates even on a
+layer with output enabled. Changing its layer alone keeps it a guide. Select one
+or more unlocked guides and open **Guide** above the canvas. **Raster** covers
+the enclosed area. **Vector** and **Cut** trace the outline on separately named
+Line layers. Each assignment creates a layer with output off and zero power.
+Review speed, power and passes in **Cuts** before enabling output. Regenerate
+and review the job. Undo restores the guides and removes their new layer.
+
+Projects containing sketch guides or circles use schema 7 and require an updated
+desktop to reopen. Keep a separate copy if another PC runs an older version.
+Projects without these records continue to save as schema 6. Opening an older
+project preserves existing ellipses and creates no inferred links.
+
 The runtime strip now separates **Stop job** from the red software STOP. After
 normal Stop, wait for **JOB STOPPED**, change settings, regenerate, review and
 Start a fresh job. Buffered moves finish before output-off; a paused job asks

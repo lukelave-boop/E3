@@ -27,6 +27,7 @@ from ..project.path_geometry import (
     PathLineSegment,
 )
 from ..project.polygon import regular_polygon_points
+from .center_sketch import CENTER_TOOLS, CenterSketch
 from .polygon_prompt import PolygonSidesPrompt
 from .qt import require_qt
 from .selection_transparency import SelectionTransparencyBar
@@ -717,15 +718,18 @@ class ObjectGraphicsItem(QtWidgets.QGraphicsPathItem):
                 self._image_edit_json = None
             self.setPath(self._path_for_object(scene_object, transform))
             stock_boundary = is_stock_boundary(scene_object)
+            guide = scene_object.is_sketch_guide
             color = (
-                QtGui.QColor("#39D6C4")
+                QtGui.QColor("#008573")
+                if guide
+                else QtGui.QColor("#39D6C4")
                 if stock_boundary
                 else QtGui.QColor(layer.color)
             )
             pen = QtGui.QPen(color)
-            pen.setWidthF(0.55 if stock_boundary else 0.35)
+            pen.setWidthF(1.2 if guide else 0.55 if stock_boundary else 0.35)
             pen.setCosmetic(True)
-            if stock_boundary:
+            if stock_boundary or guide:
                 pen.setStyle(QtCore.Qt.PenStyle.DashLine)
                 pen.setDashPattern([7.0, 3.0])
             self.setPen(pen)
@@ -733,7 +737,7 @@ class ObjectGraphicsItem(QtWidgets.QGraphicsPathItem):
                 fill = QtGui.QColor(color)
                 fill.setAlpha(18)
                 self.setBrush(fill)
-            elif scene_object.kind == ObjectKind.IMAGE:
+            elif guide or scene_object.kind == ObjectKind.IMAGE:
                 self.setBrush(QtCore.Qt.BrushStyle.NoBrush)
             elif layer.mode in {LayerMode.FILL, LayerMode.RASTER}:
                 fill = QtGui.QColor(color)
@@ -744,7 +748,7 @@ class ObjectGraphicsItem(QtWidgets.QGraphicsPathItem):
             self.setPos(transform.x_mm, -transform.y_mm)
             linked_outline = scene_object.metadata.get("image_outline", {}).get("linked", False)
             self.setFlag(QtWidgets.QGraphicsItem.GraphicsItemFlag.ItemIsMovable,
-                         not scene_object.locked)
+                         not scene_object.locked and not scene_object.sketch_center_id)
             self.setRotation(-transform.rotation_deg)
             item_transform = QtGui.QTransform()
             item_transform.scale(
@@ -766,6 +770,8 @@ class ObjectGraphicsItem(QtWidgets.QGraphicsPathItem):
                     else ""
                 )
                 + ("\nLinked to image: move, resize or rotate either to transform both; detach in Objects to separate" if linked_outline else "")
+                + ("\nGuide only. Assign an operation to include it in a job." if guide else "")
+                + ("\nCenter linked to rectangle" if scene_object.sketch_center_id else "")
             )
         finally:
             self._syncing = False
@@ -1013,6 +1019,17 @@ class _ObjectTransformOverlay(QtWidgets.QGraphicsRectItem):
         self._rotation_connector.setAcceptedMouseButtons(QtCore.Qt.MouseButton.NoButton)
         self._rotation_connector.setZValue(1.0)
         self.rotation_handle = _ObjectRotationHandle(self)
+        self._circle = view._document is not None and view._document.get_object(object_id).is_sketch_circle
+        if self._circle:
+            # A single radial handle keeps small holes legible at fit-to-bed zoom.
+            self.setPen(QtCore.Qt.PenStyle.NoPen)
+            self._rotation_connector.hide()
+            self.rotation_handle.hide()
+            for name, handle in self.resize_handles.items():
+                handle.setVisible(name == "top_right")
+            handle = self.resize_handles["top_right"]
+            handle.setCursor(QtCore.Qt.CursorShape.SizeHorCursor)
+            handle.setToolTip("Drag to change the diameter")
         self.apply_transform(transform)
         self.set_view_scale(abs(view.transform().m11()))
 
@@ -1028,7 +1045,7 @@ class _ObjectTransformOverlay(QtWidgets.QGraphicsRectItem):
         self.setPos(transform.x_mm, -transform.y_mm)
         self.setRotation(-transform.rotation_deg)
         self.resize_handles["top_left"].setPos(-half_width, -half_height)
-        self.resize_handles["top_right"].setPos(half_width, -half_height)
+        self.resize_handles["top_right"].setPos(half_width, 0.0 if self._circle else -half_height)
         self.resize_handles["bottom_right"].setPos(half_width, half_height)
         self.resize_handles["bottom_left"].setPos(-half_width, half_height)
         self.set_view_scale(abs(self._view.transform().m11()))
@@ -1073,6 +1090,10 @@ class _ObjectTransformOverlay(QtWidgets.QGraphicsRectItem):
         delta_y = pointer_y - before.y_mm
         pointer_local_x = delta_x * cosine + delta_y * sine
         pointer_local_y = -delta_x * sine + delta_y * cosine
+        if self._circle:
+            diameter = max(self._MINIMUM_SIZE_MM, 2 * math.hypot(pointer_local_x, pointer_local_y))
+            self._preview(before.copy(width_mm=diameter, height_mm=diameter))
+            return
         sign_x, sign_y = self._CORNER_SIGNS[corner]
         fixed_x = -sign_x * before.width_mm / 2.0
         fixed_y = -sign_y * before.height_mm / 2.0
@@ -1705,6 +1726,8 @@ class WorkspaceView(QtWidgets.QGraphicsView):
     zoomChanged = QtCore.Signal(float)
     pointPicked = QtCore.Signal(float, float)
     creationToolChanged = QtCore.Signal(str)
+    sketchToolRequested = QtCore.Signal(str)
+    sketchCreated = QtCore.Signal(str, object, object)
     rectangleDraftChanged = QtCore.Signal(object)
     rectangleDrawCommitted = QtCore.Signal(float, float, float, float)
     polygonDrawCommitted = QtCore.Signal(float, float, float, float, int)
@@ -1816,6 +1839,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         self._template_preview_item: _TemplatePreviewGraphicsItem | None = None
         self._template_rotation_handle: _TemplateRotationHandle | None = None
         self._creation_tool = ""
+        self._sketch: CenterSketch | None = None
         self._creation_color = QtGui.QColor("#B96592")
         self._rectangle_anchor_mm: tuple[float, float] | None = None
         self._rectangle_current_mm: tuple[float, float] | None = None
@@ -2066,6 +2090,10 @@ class WorkspaceView(QtWidgets.QGraphicsView):
     def creation_tool(self) -> str:
         return self._creation_tool
 
+    @property
+    def sketch_draft_active(self) -> bool:
+        return self._sketch is not None and self._sketch.center is not None
+
     def set_creation_tool(
         self,
         tool: str | None,
@@ -2073,7 +2101,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         color: str | QtGui.QColor | None = None,
     ) -> None:
         normalized = "" if tool is None else str(tool).strip().lower()
-        if normalized not in {"", "rectangle", "polygon"}:
+        if normalized not in {"", "rectangle", "polygon"} | CENTER_TOOLS:
             raise ValueError(f"Unsupported workspace creation tool: {tool}")
         if color is not None:
             self.set_creation_color(color)
@@ -2083,6 +2111,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self.cancel_trace_detection_area_selection()
             self._point_pick_active = False
         self._creation_tool = normalized
+        self._sketch = CenterSketch(self) if normalized in CENTER_TOOLS else None
         self.setDragMode(
             QtWidgets.QGraphicsView.DragMode.NoDrag
             if normalized
@@ -2092,6 +2121,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self._restore_interaction_cursor()
         self.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
         if changed:
+            self._update_object_transform_overlay()
             self.creationToolChanged.emit(normalized)
 
     def set_creation_color(self, color: str | QtGui.QColor) -> None:
@@ -2106,6 +2136,9 @@ class WorkspaceView(QtWidgets.QGraphicsView):
                 preview.setPen(pen)
 
     def cancel_shape_draft(self) -> None:
+        if self._sketch is not None:
+            self._sketch = CenterSketch(self)
+            self.viewport().update()
         self._polygon_center_mm = None
         self._polygon_pointer_mm = None
         self._polygon_radius_mm = 0.0
@@ -2157,6 +2190,8 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         if self._space_pan:
             self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         elif self._trace_detection_area_selecting:
+            self.setCursor(QtCore.Qt.CursorShape.CrossCursor)
+        elif self._sketch is not None:
             self.setCursor(QtCore.Qt.CursorShape.CrossCursor)
         elif self._creation_tool:
             self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
@@ -3335,10 +3370,10 @@ class WorkspaceView(QtWidgets.QGraphicsView):
     def _item_move_preview(self, object_id: str, position: tuple[float, float]) -> None:
         if self._document is None or self._syncing_document:
             return
-        from ..project.image_outline import linked_transform_updates
+        from ..project.sketch import linked_transform_updates
 
         driver = self._document.get_object(object_id)
-        if (driver.kind is not ObjectKind.IMAGE
+        if (driver.kind not in {ObjectKind.IMAGE, ObjectKind.RECTANGLE}
                 and not driver.metadata.get("image_outline", {}).get("linked", False)):
             return
         transform = driver.transform.copy(x_mm=position[0], y_mm=position[1])
@@ -3363,7 +3398,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         item = self._items_by_id.get(object_id)
         if item is None:
             return
-        from ..project.image_outline import linked_transform_updates
+        from ..project.sketch import linked_transform_updates
 
         try:
             updates = linked_transform_updates(
@@ -3386,7 +3421,7 @@ class WorkspaceView(QtWidgets.QGraphicsView):
 
     def _update_object_transform_overlay(self) -> None:
         self._clear_object_transform_overlay()
-        if self._syncing_document or self._document is None:
+        if self._syncing_document or self._document is None or self._sketch is not None:
             return
         selected = self.selected_object_ids()
         if not selected:
@@ -3555,9 +3590,21 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self._update_object_transform_overlay()
         self.selectionIdsChanged.emit(selected)
 
+    def drawForeground(self, painter: QtGui.QPainter, rect: QtCore.QRectF) -> None:
+        super().drawForeground(painter, rect)
+        if self._sketch is not None:
+            self._sketch.paint(painter)
+
     def wheelEvent(self, event: QtGui.QWheelEvent) -> None:
         self.zoom_by(1.18 if event.angleDelta().y() > 0 else 1.0 / 1.18)
         event.accept()
+
+    def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:
+        # A quick second click on a small circle belongs to the drawing tool.
+        if self._sketch is not None:
+            self.mousePressEvent(event)
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         self.setFocus(QtCore.Qt.FocusReason.MouseFocusReason)
@@ -3597,6 +3644,13 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self._pan_button = event.button()
             self._pan_start = event.position().toPoint()
             self.setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        if self._sketch is not None:
+            if event.button() == QtCore.Qt.MouseButton.RightButton:
+                self.set_creation_tool(None)
+            elif event.button() == QtCore.Qt.MouseButton.LeftButton:
+                self._sketch.press(event)
             event.accept()
             return
         if self._creation_tool == "polygon":
@@ -3676,6 +3730,10 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
             event.accept()
             return
+        if self._sketch is not None:
+            self._sketch.move((x_mm, y_mm), event.modifiers())
+            event.accept()
+            return
         if self._creation_tool == "polygon" and self._polygon_center_mm is not None:
             self._update_polygon_draft((x_mm, y_mm), event.modifiers())
             event.accept()
@@ -3710,6 +3768,10 @@ class WorkspaceView(QtWidgets.QGraphicsView):
             self._panning = False
             self._pan_button = QtCore.Qt.MouseButton.NoButton
             self._restore_interaction_cursor()
+            event.accept()
+            return
+        if self._sketch is not None and event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._sketch.release(event)
             event.accept()
             return
         if (
@@ -3762,6 +3824,8 @@ class WorkspaceView(QtWidgets.QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def _refresh_rotation_modifiers(self, modifiers: QtCore.Qt.KeyboardModifier) -> None:
+        if self._sketch is not None and self._sketch.center is None and self._sketch.hover_point is not None:
+            self._sketch.move(self._sketch.hover_point, modifiers)
         for overlay in (self._object_transform_overlay, self._template_preview_item):
             if overlay is not None and overlay._rotation_current_scene is not None:
                 overlay.update_rotation(overlay._rotation_current_scene, modifiers)
@@ -3774,6 +3838,23 @@ class WorkspaceView(QtWidgets.QGraphicsView):
                 self.cancel_trace_detection_area_selection()
             event.accept()
             return
+        if self.hasFocus() and event.modifiers() == QtCore.Qt.KeyboardModifier.NoModifier:
+            tool = {QtCore.Qt.Key.Key_C: "circle", QtCore.Qt.Key.Key_R: "center_rectangle"}.get(event.key())
+            if tool and not event.isAutoRepeat():
+                self.sketchToolRequested.emit(tool)
+                event.accept()
+                return
+        if self._sketch is not None:
+            if event.key() == QtCore.Qt.Key.Key_Escape:
+                self.set_creation_tool(None)
+                event.accept()
+                return
+            shortcut = event.modifiers() & (
+                QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.KeyboardModifier.AltModifier
+            )
+            if not shortcut and self._sketch.type_dimension(event):
+                event.accept()
+                return
         if event.key() in (QtCore.Qt.Key.Key_Control, QtCore.Qt.Key.Key_Shift):
             modifier = (
                 QtCore.Qt.KeyboardModifier.ControlModifier

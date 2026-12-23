@@ -16,7 +16,9 @@ from .path_geometry import (
     NativePathGeometry,
 )
 
-PROJECT_SCHEMA_VERSION = 6
+# Preserve compatibility with installed readers when no sketch data is needed.
+BASE_PROJECT_SCHEMA_VERSION = 6
+PROJECT_SCHEMA_VERSION = 7
 OBJECT_ROLE_KEY = "e3_role"
 STOCK_BOUNDARY_ROLE = "stock_boundary"
 
@@ -389,6 +391,9 @@ class SceneObject:
     locked: bool = False
     group_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    is_sketch_circle: bool = False
+    is_sketch_guide: bool = False
+    sketch_center_id: str | None = None
 
     def __post_init__(self) -> None:
         self.id = str(self.id or _new_id("object"))
@@ -406,6 +411,7 @@ class SceneObject:
         self.visible = _boolean(self.visible, "object.visible")
         self.locked = _boolean(self.locked, "object.locked")
         self.group_id = None if self.group_id in {None, ""} else str(self.group_id)
+        self.validate_sketch()
         self.validate_geometry()
 
     @property
@@ -414,7 +420,23 @@ class SceneObject:
 
     @property
     def is_output_geometry(self) -> bool:
-        return not self.is_stock_boundary
+        return not self.is_stock_boundary and not self.is_sketch_guide
+
+    def validate_sketch(self) -> None:
+        _boolean(self.is_sketch_circle, "sketch.circle")
+        _boolean(self.is_sketch_guide, "sketch.guide")
+        if self.sketch_center_id is not None:
+            if not _string(self.sketch_center_id, "sketch.center_id").strip() or not self.is_sketch_circle:
+                raise ProjectFormatError("Only a sketch circle may reference a rectangle center")
+        if not (self.is_sketch_circle or self.is_sketch_guide):
+            return
+        if self.is_stock_boundary:
+            raise ProjectFormatError("Stock boundaries cannot be sketch shapes")
+        if self.is_sketch_circle:
+            if self.kind is not ObjectKind.ELLIPSE or self.transform.width_mm != self.transform.height_mm:
+                raise ProjectFormatError("A sketch circle must have equal width and height")
+        elif self.kind is not ObjectKind.RECTANGLE:
+            raise ProjectFormatError("A sketch guide must be a circle or rectangle")
 
     def validate_geometry(self) -> None:
         from .image_outline import validate_outline_metadata
@@ -485,6 +507,7 @@ class SceneObject:
         width_mm: float = 40.0,
         height_mm: float = 25.0,
         corner_radius_mm: float = 0.0,
+        is_sketch_guide: bool = False,
     ) -> SceneObject:
         return cls(
             name=name,
@@ -492,6 +515,27 @@ class SceneObject:
             layer_id=layer_id,
             transform=Transform(center[0], center[1], width_mm, height_mm),
             geometry={"corner_radius_mm": corner_radius_mm},
+            is_sketch_guide=is_sketch_guide,
+        )
+
+    @classmethod
+    def circle(
+        cls,
+        layer_id: str,
+        *,
+        center: tuple[float, float],
+        diameter_mm: float,
+        name: str = "Circle",
+        sketch_center_id: str | None = None,
+    ) -> SceneObject:
+        return cls(
+            name=name,
+            kind=ObjectKind.ELLIPSE,
+            layer_id=layer_id,
+            transform=Transform(center[0], center[1], diameter_mm, diameter_mm),
+            is_sketch_circle=True,
+            is_sketch_guide=True,
+            sketch_center_id=sketch_center_id,
         )
 
     @classmethod
@@ -653,6 +697,8 @@ class SceneObject:
         duplicate.id = _new_id("object")
         duplicate.name = f"{self.name} copy"
         duplicate.group_id = group_id
+        # A duplicate is independent unless both members are copied together.
+        duplicate.sketch_center_id = None
         duplicate.transform = duplicate.transform.copy(
             x_mm=duplicate.transform.x_mm + float(offset_mm[0]),
             y_mm=duplicate.transform.y_mm + float(offset_mm[1]),
@@ -663,7 +709,7 @@ class SceneObject:
         return self.transform.bounds()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "id": self.id,
             "name": self.name,
             "kind": self.kind.value,
@@ -675,6 +721,13 @@ class SceneObject:
             "group_id": self.group_id,
             "metadata": copy.deepcopy(self.metadata),
         }
+        if self.is_sketch_circle or self.is_sketch_guide:
+            payload["sketch"] = {
+                "circle": self.is_sketch_circle,
+                "guide": self.is_sketch_guide,
+                "center_id": self.sketch_center_id,
+            }
+        return payload
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> SceneObject:
@@ -682,6 +735,11 @@ class SceneObject:
         transform = _object(raw.get("transform", {}), "object.transform")
         geometry = _object(raw.get("geometry", {}), "object.geometry")
         metadata = _object(raw.get("metadata", {}), "object.metadata")
+        sketch = _object(raw.get("sketch", {}), "object.sketch")
+        if "sketch" in raw and set(sketch) != {"circle", "guide", "center_id"}:
+            raise ProjectFormatError("A sketch record requires circle, guide and center_id")
+        if sketch and sketch["circle"] is False and sketch["guide"] is False:
+            raise ProjectFormatError("A sketch record must describe a circle or guide")
         group_id = raw.get("group_id")
         if group_id is not None:
             group_id = _string(group_id, "object.group_id")
@@ -698,6 +756,9 @@ class SceneObject:
             locked=_boolean(raw.get("locked", False), "object.locked"),
             group_id=None if group_id in {None, ""} else group_id,
             metadata=copy.deepcopy(dict(metadata)),
+            is_sketch_circle=sketch.get("circle", False),
+            is_sketch_guide=sketch.get("guide", False),
+            sketch_center_id=sketch.get("center_id"),
         )
 
 
@@ -1097,8 +1158,10 @@ class ProjectDocument:
 
     def validate(self) -> None:
         from .image_outline import validate_outline_links
+        from .sketch import validate_sketch_links
 
         validate_outline_links(self.objects)
+        validate_sketch_links(self.objects, self.objects)
         for metadata in (self.metadata, *(item.metadata for item in self.objects)):
             if "material_surface" in metadata and metadata["material_surface"] is not None:
                 try:
@@ -1157,6 +1220,9 @@ class ProjectDocument:
         if duplicate_ids:
             duplicate_id = sorted(duplicate_ids)[0]
             raise ValueError(f"Duplicate object ID: {duplicate_id}")
+        from .sketch import validate_sketch_links
+
+        validate_sketch_links(additions, (*retained, *additions))
         retained_segments = sum(
             item.path_geometry().segment_count
             for item in retained
@@ -1207,21 +1273,38 @@ class ProjectDocument:
         self.touch()
         return layer
 
-    def remove_layer(self, layer_id: str, reassign_to: str | None = None) -> OperationLayer:
+    def layer_removal_target(self, layer_id: str, reassign_to: str | None = None) -> str:
+        """Resolve the destination without implicitly enabling unreviewed geometry."""
         if len(self.layers) <= 1:
             raise ValueError("A project must contain at least one layer")
         layer = self.get_layer(layer_id)
-        fallback = reassign_to or next(item.id for item in self.layers if item.id != layer_id)
-        self.get_layer(fallback)
+        if reassign_to is not None:
+            if reassign_to == layer_id:
+                raise ValueError("Choose a different layer for reassignment")
+            return self.get_layer(reassign_to).id
+        fallback = next(item for item in self.layers if item.id != layer_id)
+        if not fallback.output_enabled:
+            return fallback.id
+
         from .image_outline import validate_outline_metadata
 
-        if reassign_to is None and self.get_layer(fallback).output_enabled and any(
-            item.layer_id == layer_id and validate_outline_metadata(item) is not None
-            for item in self.objects
-        ):
-            raise ValueError(
-                "Assign the image outline to a reviewed operation explicitly before removing its layer"
-            )
+        for item in self.objects:
+            if item.layer_id != layer_id:
+                continue
+            if validate_outline_metadata(item) is not None:
+                raise ValueError(
+                    "Assign the image outline to a reviewed operation explicitly before removing its layer"
+                )
+            if not layer.output_enabled and item.is_output_geometry:
+                raise ValueError(
+                    "Removing this layer would enable output. Assign its objects to a reviewed "
+                    "operation explicitly before removing the layer."
+                )
+        return fallback.id
+
+    def remove_layer(self, layer_id: str, reassign_to: str | None = None) -> OperationLayer:
+        fallback = self.layer_removal_target(layer_id, reassign_to)
+        layer = self.get_layer(layer_id)
         for item in self.objects:
             if item.layer_id == layer_id:
                 item.layer_id = fallback
@@ -1239,11 +1322,28 @@ class ProjectDocument:
         return item
 
     def remove_object(self, object_id: str) -> tuple[SceneObject, int]:
-        item = self.get_object(object_id)
-        index = self.objects.index(item)
-        self.objects.pop(index)
-        self.touch()
-        return item, index
+        removed, _ = self.remove_objects((object_id,))
+        return removed[0]
+
+    def remove_objects(
+        self, object_ids: Iterable[str],
+    ) -> tuple[list[tuple[SceneObject, int]], dict[str, str]]:
+        """Detach retained circles only. Preserve links inside an undo batch."""
+        ids = set(object_ids)
+        removed = [(obj, i) for i, obj in enumerate(self.objects) if obj.id in ids]
+        if len(removed) != len(ids):
+            missing = ids.difference(obj.id for obj, _ in removed)
+            raise KeyError(f"Unknown object: {min(missing)}")
+        detached = {}
+        for _, i in reversed(removed):
+            self.objects.pop(i)
+        if removed:
+            for obj in self.objects:
+                if obj.sketch_center_id is not None and obj.sketch_center_id in ids:
+                    detached[obj.id] = obj.sketch_center_id
+                    obj.sketch_center_id = None
+            self.touch()
+        return removed, detached
 
     def duplicate_objects(
         self,
@@ -1267,6 +1367,10 @@ class ProjectDocument:
         from .image_outline import remap_duplicated_outline_links
 
         remap_duplicated_outline_links(originals, duplicates)
+        copies = {source.id: clone.id for source, clone in zip(originals, duplicates, strict=True)}
+        for source, clone in zip(originals, duplicates, strict=True):
+            if source.sketch_center_id is not None:
+                clone.sketch_center_id = copies.get(source.sketch_center_id)
         self.validate_object_additions(duplicates)
         self.objects.extend(duplicates)
         if duplicates:
@@ -1278,11 +1382,17 @@ class ProjectDocument:
             return []
         return [item for item in self.objects if item.group_id == group_id]
 
-    def assign_layer(self, object_ids: Iterable[str], layer_id: str) -> None:
+    def assign_layer(
+        self, object_ids: Iterable[str], layer_id: str, *, promote_guides: bool = False,
+    ) -> None:
         self.get_layer(layer_id)
+        _boolean(promote_guides, "promote_guides")
+        items = [self.get_object(object_id) for object_id in object_ids]
         changed = False
-        for object_id in object_ids:
-            item = self.get_object(object_id)
+        for item in items:
+            if promote_guides and item.is_sketch_guide:
+                item.is_sketch_guide = False
+                changed = True
             if item.layer_id != layer_id:
                 item.layer_id = layer_id
                 changed = True
@@ -1290,7 +1400,7 @@ class ProjectDocument:
             self.touch()
 
     def update_transform(self, object_id: str, transform: Transform) -> Transform:
-        from .image_outline import linked_transform_updates
+        from .sketch import linked_transform_updates
 
         item = self.get_object(object_id)
         previous = item.transform
@@ -1321,8 +1431,9 @@ class ProjectDocument:
         return output
 
     def to_dict(self) -> dict[str, Any]:
+        needs_sketches = any(item.is_sketch_circle or item.is_sketch_guide for item in self.objects)
         return {
-            "schema_version": PROJECT_SCHEMA_VERSION,
+            "schema_version": PROJECT_SCHEMA_VERSION if needs_sketches else BASE_PROJECT_SCHEMA_VERSION,
             "id": self.id,
             "name": self.name,
             "work_area": self.work_area.to_dict(),
@@ -1341,10 +1452,10 @@ class ProjectDocument:
         schema = raw.get("schema_version", 0)
         if type(schema) is not int:
             raise ProjectFormatError("Project schema_version must be an integer")
-        if schema not in (1, 2, 3, 4, 5, PROJECT_SCHEMA_VERSION):
+        if schema not in (1, 2, 3, 4, 5, 6, PROJECT_SCHEMA_VERSION):
             raise ProjectFormatError(
                 "Unsupported project schema "
-                f"{schema}; expected 1, 2, 3, 4, 5, or {PROJECT_SCHEMA_VERSION}"
+                f"{schema}; expected 1, 2, 3, 4, 5, 6, or {PROJECT_SCHEMA_VERSION}"
             )
         try:
             work_area = _object(raw["work_area"], "project.work_area")
@@ -1393,6 +1504,8 @@ class ProjectDocument:
     def _object_from_schema(raw: Any, schema: int) -> SceneObject:
         value = _object(raw, "project object")
         kind = value.get("kind")
+        if schema < 7 and "sketch" in value:
+            raise ProjectFormatError("Sketch guides and circles require project schema 7")
         if schema < 6:
             if "image_edit" in _object(value.get("geometry", {}), "object.geometry"):
                 raise ProjectFormatError("Image edits require project schema 6")

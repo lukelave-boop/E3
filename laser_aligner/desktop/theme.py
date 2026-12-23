@@ -631,10 +631,9 @@ QLabel#contextCompactUnits {
 QFrame#contextPropertySeparator {
     color: #555555;
 }
-QToolBar#contextToolbar QDoubleSpinBox {
+QToolBar#contextToolbar QDoubleSpinBox, QWidget#contextPropertyEditor QDoubleSpinBox {
     min-height: 19px;
-    padding-top: 1px;
-    padding-bottom: 1px;
+    padding: 1px 0px;
 }
 
 /* Runtime authority remains conspicuous without consuming a full panel. */

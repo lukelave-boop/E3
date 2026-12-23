@@ -8,7 +8,7 @@ import pytest
 
 from laser_aligner.project import ProjectFormatError, load_project, save_project
 from laser_aligner.project.io import save_autosave
-from laser_aligner.project.model import PROJECT_SCHEMA_VERSION
+from laser_aligner.project.model import BASE_PROJECT_SCHEMA_VERSION
 from laser_aligner.project.path_geometry import PathFillRule, flatten_native_path
 
 FIXTURES = Path(__file__).parent / "fixtures" / "project_history"
@@ -30,7 +30,7 @@ def test_historical_load_preserves_identity_layers_and_object_state(historical_p
     document = load_project(source)
     loaded = document.to_dict()
 
-    assert loaded["schema_version"] == PROJECT_SCHEMA_VERSION
+    assert loaded["schema_version"] == BASE_PROJECT_SCHEMA_VERSION == 6
     for key in ("id", "name", "work_area", "created_at", "modified_at", "metadata", "revision"):
         assert loaded[key] == raw[key], key
     assert loaded["coordinate_space"] == raw.get("coordinate_space", "machine")
@@ -96,7 +96,7 @@ def test_historical_explicit_save_preserves_original_backup_and_reopens(historic
 
     assert save_project(document, source) == source
     saved = json.loads(source.read_text(encoding="utf-8"))
-    assert saved["schema_version"] == PROJECT_SCHEMA_VERSION
+    assert saved["schema_version"] == BASE_PROJECT_SCHEMA_VERSION == 6
     assert load_project(source).to_dict() == expected
     backup = source.with_suffix(".e3laser.bak")
     assert backup.read_bytes() == original_bytes

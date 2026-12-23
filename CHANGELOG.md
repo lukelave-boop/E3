@@ -1,5 +1,14 @@
 # Changelog
 
+## Centered sketch guides
+
+- Place circles and center rectangles on the canvas, preview their size and
+  enter dimensions in millimetres. Hold Shift to skip the center link.
+- Preserve a centered circle’s diameter during rectangle edits. Links support
+  save, reopen, duplicate, detach and Undo.
+- Start both tools as guides. The Guide menu creates a disabled Raster, Vector
+  or Cut operation. Projects with sketch records require schema 7 support.
+
 ## Camera freshness
 
 - Clear stale images in Raw Live Monitor, including old frames sent again after a reconnect.

@@ -219,6 +219,12 @@ def _draw_rectangle(glyph: _GlyphPainter) -> None:
     glyph.painter.drawRect(QtCore.QRectF(3.5, 5, 17, 14))
 
 
+def _draw_center_rectangle(glyph: _GlyphPainter) -> None:
+    _draw_rectangle(glyph)
+    glyph.painter.drawLine(QtCore.QPointF(8, 12), QtCore.QPointF(16, 12))
+    glyph.painter.drawLine(QtCore.QPointF(12, 8), QtCore.QPointF(12, 16))
+
+
 def _draw_polygon(glyph: _GlyphPainter) -> None:
     glyph.painter.drawPolygon(QtGui.QPolygonF([
         QtCore.QPointF(12, 3), QtCore.QPointF(21, 9), QtCore.QPointF(18, 20),
@@ -227,7 +233,10 @@ def _draw_polygon(glyph: _GlyphPainter) -> None:
 
 
 def _draw_ellipse(glyph: _GlyphPainter) -> None:
-    glyph.painter.drawEllipse(QtCore.QRectF(3, 5, 18, 14))
+    glyph.painter.drawEllipse(QtCore.QRectF(3, 3, 18, 18))
+    glyph.brush(glyph.accent)
+    glyph.no_pen()
+    glyph.painter.drawEllipse(QtCore.QPointF(12, 12), 1.5, 1.5)
 
 
 def _draw_line(glyph: _GlyphPainter) -> None:
@@ -485,6 +494,7 @@ _DRAWERS: dict[str, Callable[[_GlyphPainter], None]] = {
     "duplicate": _draw_duplicate,
     "select_tool": _draw_select,
     "rectangle": _draw_rectangle,
+    "center_rectangle": _draw_center_rectangle,
     "polygon": _draw_polygon,
     "ellipse": _draw_ellipse,
     "line": _draw_line,

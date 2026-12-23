@@ -102,6 +102,7 @@ from ..project import (
     verify_project_job_assets,
 )
 from ..project.arc_fit import MAX_ARC_FIT_SEGMENTS
+from ..project.history import DetachSketchCenterCommand
 from ..project.polygon import create_regular_polygon
 from ..storage import atomic_write_text
 from ..templates import (
@@ -221,6 +222,7 @@ _AUTHORING_ACTION_KEYS = (
     "lower",
     "send_back",
     "rectangle",
+    "center_rectangle",
     "polygon",
     "ellipse",
     "line",
@@ -660,7 +662,15 @@ class E3MainWindow(QtWidgets.QMainWindow):
         action("select_tool", "Select tool", checkable=True)
         action("rectangle", "Draw rectangle", "Alt+R", checkable=True)
         action("polygon", "Draw polygon", checkable=True)
-        action("ellipse", "Add ellipse", "Alt+E")
+        action("ellipse", "Circle", "Alt+E", checkable=True)
+        action("center_rectangle", "Center Rectangle", checkable=True)
+        self.actions["ellipse"].setToolTip(
+            "Circle (C) — Click the center, then the edge or type a diameter in mm. "
+            "Hold Shift to skip linking to a rectangle center."
+        )
+        self.actions["center_rectangle"].setToolTip(
+            "Center Rectangle (R) — Click the center, then a corner or type width and height in mm."
+        )
         action("line", "Add line", "Alt+L")
         action("text", "Add text", "Alt+T")
         action("grid_template_designer", "Design grid cutting template…")
@@ -696,6 +706,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self._drawing_action_group.addAction(self.actions["select_tool"])
         self._drawing_action_group.addAction(self.actions["rectangle"])
         self._drawing_action_group.addAction(self.actions["polygon"])
+        self._drawing_action_group.addAction(self.actions["ellipse"])
+        self._drawing_action_group.addAction(self.actions["center_rectangle"])
         self.actions["select_tool"].setChecked(True)
 
         apply_action_icons(self.actions, size=20)
@@ -750,7 +762,10 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.actions["polygon"].triggered.connect(
             lambda checked=False: self.add_polygon()
         )
-        self.actions["ellipse"].triggered.connect(self.add_ellipse)
+        self.actions["ellipse"].triggered.connect(lambda: self._activate_sketch_tool("circle"))
+        self.actions["center_rectangle"].triggered.connect(
+            lambda: self._activate_sketch_tool("center_rectangle")
+        )
         self.actions["line"].triggered.connect(self.add_line)
         self.actions["text"].triggered.connect(self.add_text)
         self.actions["grid_template_designer"].triggered.connect(
@@ -898,7 +913,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         tools.setMaximumWidth(132)
         tool_labels = {
             "select_tool": "Select", "line": "Line", "rectangle": "Rectangle",
-            "polygon": "Polygon", "ellipse": "Ellipse", "text": "Text",
+            "center_rectangle": "Center rect",
+            "polygon": "Polygon", "ellipse": "Circle", "text": "Text",
             "grid_template_designer": "Grid", "trace_objects": "Trace",
             "template_alignment": "Align", "fit": "Fit bed",
             "fit_selection": "Fit selected", "zoom_in": "Zoom in",
@@ -909,7 +925,7 @@ class E3MainWindow(QtWidgets.QMainWindow):
             self.actions[key].setIconText(label)
         self.addToolBar(QtCore.Qt.ToolBarArea.LeftToolBarArea, tools)
 
-        for key in ("select_tool", "line", "rectangle", "polygon", "ellipse", "text"):
+        for key in ("select_tool", "line", "rectangle", "center_rectangle", "polygon", "ellipse", "text"):
             tools.addAction(self.actions[key])
         tools.addSeparator()
         for key in (
@@ -1203,6 +1219,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.workspace.pointPicked.connect(self._trace_point_picked)
         self.workspace.creationToolChanged.connect(self._creation_tool_changed)
         self.workspace.polygonDrawCommitted.connect(self._polygon_draw_committed)
+        self.workspace.sketchToolRequested.connect(self._activate_sketch_tool)
+        self.workspace.sketchCreated.connect(self._sketch_created)
         self.workspace.rectangleDraftChanged.connect(self._rectangle_draft_changed)
         self.workspace.rectangleDrawCommitted.connect(
             self._rectangle_draw_committed
@@ -1250,6 +1268,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
             self._rectangle_shape_edited
         )
         self.transform_panel.assignLayerRequested.connect(self._assign_layer)
+        self.transform_panel.detachCenterRequested.connect(self._detach_sketch_center)
+        self.context_bar.guideOperationRequested.connect(self._assign_guide_operation)
         self.transform_panel.fitArcRequested.connect(self.fit_selected_arc)
         self.transform_panel.straightenRequested.connect(
             self._straighten_selected_trace_objects
@@ -1820,6 +1840,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         drawing_rectangle = tool == "rectangle"
         self.actions["rectangle"].setChecked(drawing_rectangle)
         self.actions["polygon"].setChecked(tool == "polygon")
+        self.actions["ellipse"].setChecked(tool == "circle")
+        self.actions["center_rectangle"].setChecked(tool == "center_rectangle")
         self.actions["select_tool"].setChecked(not tool)
         if drawing_rectangle:
             self.direct_edit_label.setText("Rectangle | drag to draw")
@@ -1827,6 +1849,11 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 "Drag between opposite corners. The active operation color is "
                 "used; choose Select or right-click the canvas to finish."
             )
+        elif tool in {"circle", "center_rectangle"}:
+            name = "Circle" if tool == "circle" else "Center rectangle"
+            self.direct_edit_label.setText(f"{name} | click center, then size")
+            key = "ellipse" if tool == "circle" else tool
+            self.direct_edit_label.setToolTip(self.actions[key].toolTip())
         elif tool == "polygon":
             self.direct_edit_label.setText("Polygon | click center, then size")
             self.direct_edit_label.setToolTip(
@@ -1873,17 +1900,97 @@ class E3MainWindow(QtWidgets.QMainWindow):
             f"Rectangle created: {width_mm:.3f} x {height_mm:.3f} mm"
         )
 
-    def add_ellipse(self) -> None:
-        self._activate_selection_tool(show_message=False)
-        self._add_object(
-            SceneObject.ellipse(
-                self.active_layer_id,
-                center=self._document_center(),
-                width_mm=30.0,
-                height_mm=30.0,
-            ),
-            "Add ellipse",
+    def _activate_sketch_tool(self, tool: str) -> None:
+        key = "ellipse" if tool == "circle" else tool
+        if not self.actions[key].isEnabled():
+            return
+        self.actions[key].setChecked(True)
+        self.workspace.set_creation_tool(tool, color="#079669")
+        self.show_notice(self.actions[key].toolTip())
+
+    def _sketch_created(self, tool: str, bounds: Bounds, parent_id: str | None) -> None:
+        if self._closing or self._authoring_freeze_owner is not None or tool != self.workspace.creation_tool:
+            return
+        area = self.document.work_area
+        if not (area.contains(bounds.x_min, bounds.y_min) and area.contains(bounds.x_max, bounds.y_max)):
+            self.show_notice("Draw the entire sketch inside the work area.")
+            return
+        layer = self.document.get_layer(self.active_layer_id)
+        if not layer.visible:
+            self.show_notice("Choose a visible layer before placing a guide.")
+            return
+        try:
+            if tool == "circle":
+                center = bounds.center
+                if parent_id is not None:
+                    parent = self.document.get_object(parent_id)
+                    center = (parent.transform.x_mm, parent.transform.y_mm)
+                    if not parent.visible or not self.document.get_layer(parent.layer_id).visible or any(
+                        abs(a - b) > 1e-8 for a, b in zip(center, bounds.center, strict=True)
+                    ):
+                        raise ValueError("The rectangle changed. Pick its center again.")
+                item = SceneObject.circle(
+                    layer.id, center=center, diameter_mm=bounds.width, sketch_center_id=parent_id,
+                )
+            elif tool == "center_rectangle":
+                item = SceneObject.rectangle(
+                    layer.id, name="Center rectangle", center=bounds.center,
+                    width_mm=bounds.width, height_mm=bounds.height, is_sketch_guide=True,
+                )
+            else:
+                return
+            self._add_object(item, f"Draw {item.name.lower()}")
+        except (KeyError, ValueError) as exc:
+            self.show_notice(str(exc))
+            return
+        message = "Center linked. " if parent_id is not None else ""
+        self.show_notice(message + "Guide created. Choose Guide above the canvas to assign Raster, Vector or Cut.")
+
+    def _detach_sketch_center(self, object_id: str) -> None:
+        if self._closing or self._authoring_freeze_owner is not None:
+            return
+        try:
+            self.history.execute(DetachSketchCenterCommand(self.document, object_id))
+        except (KeyError, ValueError) as exc:
+            self.show_notice(str(exc))
+            return
+        self.show_notice("Center link removed. The circle can move independently.")
+
+    def _assign_guide_operation(self, operation: str) -> None:
+        if self._closing or self._authoring_freeze_owner is not None:
+            return
+        if operation not in {"Raster", "Vector", "Cut"}:
+            raise ValueError("Unknown sketch operation")
+        ids = self.workspace.selected_object_ids()
+        guides = [self.document.get_object(key) for key in ids]
+        if not guides or any(not obj.is_sketch_guide or obj.locked for obj in guides):
+            self.show_notice("Select only unlocked guides to assign an operation.")
+            return
+        # Vector and Cut both follow the outline. Never infer power from an operation name.
+        layer = OperationLayer(
+            name=f"{operation} {len(self.document.layers) + 1:02d}",
+            mode=LayerMode.RASTER if operation == "Raster" else LayerMode.LINE,
+            color={"Raster": "#101010", "Vector": "#079669", "Cut": "#F02C3D"}[operation],
+            power_percent=0.0, output_enabled=False, priority=len(self.document.layers),
         )
+        add = AddLayerCommand(self.document, layer)
+        assign = AssignLayerCommand(self.document, ids, layer.id, promote_guides=True)
+
+        def redo() -> None:
+            add.redo()
+            try:
+                assign.redo()
+            except Exception:
+                add.undo()
+                raise
+
+        def undo() -> None:
+            assign.undo()
+            add.undo()
+
+        self.history.execute(FunctionalCommand(f"Assign {operation} to guides", redo, undo))
+        self.workspace.select_objects(ids)
+        self.show_notice(f"{layer.name} created with output off and power at 0%. Review settings in Cuts.")
 
     def add_line(self) -> None:
         self._activate_selection_tool(show_message=False)
@@ -1928,6 +2035,9 @@ class E3MainWindow(QtWidgets.QMainWindow):
             )
 
     def delete_selection(self) -> None:
+        # A sketch retains the previous selection while the user types dimensions.
+        if self.workspace.sketch_draft_active:
+            return
         selected = self.workspace.selected_object_ids()
         if selected:
             self.history.execute(RemoveObjectsCommand(self.document, selected))
@@ -2031,15 +2141,20 @@ class E3MainWindow(QtWidgets.QMainWindow):
             and item.geometry == geometry
         ):
             return
-        self.history.execute(
-            UpdateObjectShapeCommand(
-                self.document,
-                object_id,
-                transform,
-                geometry,
-                description=f"Edit {item.name} shape",
+        try:
+            self.history.execute(
+                UpdateObjectShapeCommand(
+                    self.document,
+                    object_id,
+                    transform,
+                    geometry,
+                    description=f"Edit {item.name} shape",
+                )
             )
-        )
+        except ValueError as exc:
+            self._refresh_document([object_id])
+            self.show_notice(str(exc))
+            return
         self.workspace.select_objects([object_id])
 
     def _assign_layer(self, object_ids: list[str], layer_id: str) -> bool:
@@ -2135,19 +2250,22 @@ class E3MainWindow(QtWidgets.QMainWindow):
         self.history.execute(command)
         self.workspace.select_objects(affected)
 
+    def _apply_selection_transforms(self, transforms: dict[str, Transform], description: str) -> bool:
+        try:
+            self.history.execute(UpdateTransformsCommand(self.document, transforms, description=description))
+        except ValueError as exc:
+            self.show_notice(str(exc))
+            return False
+        return True
+
     def align_selection(self, alignment: Alignment) -> None:
         selected = self.workspace.selected_object_ids()
         transforms = aligned_transforms(self.document, selected, alignment)
         if not transforms:
             self.show_notice("Select at least two objects to align")
             return
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description=f"Align {alignment.value}",
-            )
-        )
+        if not self._apply_selection_transforms(transforms, f"Align {alignment.value}"):
+            return
         self.workspace.select_objects(selected)
 
     def _center_selection_in_stock(
@@ -2174,13 +2292,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
             if horizontal
             else "Center selection vertically in stock"
         )
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description=description,
-            )
-        )
+        if not self._apply_selection_transforms(transforms, description):
+            return
         self.workspace.select_objects(selected)
         self.show_notice(description)
 
@@ -2195,13 +2308,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.show_notice(str(exc))
             return
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description="Snap rotation to stock edge",
-            )
-        )
+        if not self._apply_selection_transforms(transforms, "Snap rotation to stock edge"):
+            return
         self.workspace.select_objects(selected)
         self.show_notice(
             f"Rotated selection parallel to the {edge_mode} stock edge "
@@ -2219,13 +2327,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.show_notice(str(exc))
             return
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description=f"Fit selection to stock with {margin_mm:g} mm margin",
-            )
-        )
+        if not self._apply_selection_transforms(transforms, f"Fit selection to stock with {margin_mm:g} mm margin"):
+            return
         self.workspace.select_objects(selected)
         self.show_notice(
             f"Fit selection inside the stock boundary with a {margin_mm:g} mm margin"
@@ -2250,15 +2353,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
         if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return
         transforms = dialog.transforms
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description=(
-                    "Distribute horizontally" if horizontal else "Distribute vertically"
-                ),
-            )
-        )
+        if not self._apply_selection_transforms(transforms, "Distribute horizontally" if horizontal else "Distribute vertically"):
+            return
         self.workspace.select_objects(selected)
 
     def reorder_selection(self, mode: str) -> None:
@@ -6067,13 +6163,8 @@ class E3MainWindow(QtWidgets.QMainWindow):
                 y_mm=center_y,
                 rotation_deg=item.transform.rotation_deg + estimate.correction_deg,
             )
-        self.history.execute(
-            UpdateTransformsCommand(
-                self.document,
-                transforms,
-                description="Straighten Trace artwork",
-            )
-        )
+        if not self._apply_selection_transforms(transforms, "Straighten Trace artwork"):
+            return
         self.workspace.select_objects(list(ordered_ids))
 
     def _retire_trace_preview_ui(self) -> None:

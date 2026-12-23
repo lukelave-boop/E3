@@ -1,5 +1,13 @@
 # Roadmap
 
+## Centered sketches on the Windows canvas
+
+The first milestone covers Circle and Center Rectangle, center references,
+diameter edits and explicit guide assignment. Verify placement over a workpiece,
+resizing and reopening with an operator before release. Further work includes
+chained lines, other placement tools, more sketch constraints, direct curve
+editing and color-based image selection.
+
 ## Raster generation across PCs
 
 Offline tests cover the 0.01 mm corner comparison for the same calibration.
